@@ -1,7 +1,7 @@
 {
   "name": "relais-bureau",
   "productName": "Relais",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "Tableau relais : application de bureau (fenêtre dédiée autour du serveur local du tableau).",
   "author": "Nathan Gerardeaux",
   "license": "GPL-3.0-or-later",
@@ -17,6 +17,8 @@
     "test:installation": "node outils/tester-installation.mjs",
     "construire": "node outils/construire.mjs",
     "construire:dossier": "node outils/construire.mjs --dossier",
+    "construire:mac": "node outils/construire-mac.mjs",
+    "icone:mac": "node icone/generer.mjs --mac",
     "publier": "node outils/publier.mjs"
   },
   "devDependencies": {
@@ -47,6 +49,9 @@
           "statistiques.mjs",
           "historique.mjs",
           "profils.mjs",
+          "commandes.mjs",
+          "skills-analyse.mjs",
+          "coeur-skills.mjs",
           "public/index.html",
           "public/app.js",
           "public/i18n.js",
@@ -61,6 +66,7 @@
         "filter": [
           "main.mjs",
           "mises-a-jour.mjs",
+          "maj-mac.mjs",
           "depot.json",
           "icone/relais.ico",
           "icone/relais.png"

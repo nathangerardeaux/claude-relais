@@ -12,9 +12,11 @@ import { Index, detailTour, dossierClaude, dossierProjets, definirDossierProjets
 import { compte } from './compte.mjs';
 import { catalogue, installer, definirDepot } from './catalogue.mjs';
 import { skillsExternes } from './skills-externes.mjs';
+import { commandes } from './commandes.mjs';
 import * as gestion from './gestion.mjs';
 import * as memoire from './memoire.mjs';
 import * as chat from './chat-regles.mjs';
+import * as analyseSkills from './skills-analyse.mjs';
 import { langueSysteme, tr } from './langue.mjs';
 
 const ici = path.dirname(fileURLToPath(import.meta.url));
@@ -53,8 +55,28 @@ function ecrireRoutage(actif, depuis, profils) {
   return { actif: e.actif, depuis: e.depuis };
 }
 
+// learn2skills (skill of the relais plugin): ON by default, the gauge adds a suggestion to the relay suggestion.
+// Same file as plugins/relais/scripts/commun.mjs reads: absent, unreadable or without actif:false = on.
+// `vue` = the announcement of the page was seen (once, remembered here so it holds for the app and the browser).
+const fichierL2S = () => process.env.RELAIS_LEARN2SKILLS || path.join(dossierClaude(), 'relais', 'learn2skills.json');
+export function lireL2S() {
+  try { const e = JSON.parse(fs.readFileSync(fichierL2S(), 'utf8')); return { actif: e?.actif !== false, depuis: e?.depuis || '', vue: e?.vue === true }; }
+  catch { return { actif: true, depuis: '', vue: false }; }
+}
+function ecrireL2S({ actif, vue }) {
+  const avant = lireL2S();
+  const e = { actif: actif ?? avant.actif, depuis: actif !== undefined && actif !== avant.actif ? new Date().toISOString() : avant.depuis, vue: vue ?? avant.vue };
+  fs.mkdirSync(path.dirname(fichierL2S()), { recursive: true });
+  const tmp = `${fichierL2S()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(e, null, 2));
+  fs.renameSync(tmp, fichierL2S());
+  return e;
+}
+
 // Error messages sent to the page, in the system language.
 const ERREURS = {
+  l2s: { fr: 'Paramètre "actif" ou "vue" (booléen) attendu.', en: 'Parameter "actif" or "vue" (boolean) expected.' },
+  analyse: { fr: 'Choisis une à trois conversations du même projet.', en: 'Pick one to three conversations of the same project.' },
   refusee: { fr: 'Requête refusée.', en: 'Request refused.' },
   actif: { fr: 'Paramètre "actif" attendu.', en: 'Parameter "actif" expected.' },
   accepte: { fr: 'Paramètre "accepte" attendu.', en: 'Parameter "accepte" expected.' },
@@ -194,6 +216,19 @@ export function demarrerServeur({ port: portDemande = 4747, ouvrirNavigateur = f
     return c;
   }
 
+  // Conversations picked in the "Skill analysis" tab: the SAME checks to estimate and to analyse (one to three, no
+  // duplicate, known ids, same project). -> { fichiers, cwd } or null.
+  const conversationsAnalyse = (ids) => {
+    if (!Array.isArray(ids) || new Set(ids).size !== ids.length) return null; // no duplicates
+    if (!ids.length || ids.length > analyseSkills.MAX_CONVERSATIONS || !ids.every((x) => typeof x === 'string' && /^[\w-]{6,80}$/.test(x))) return null;
+    const liste = index.liste();
+    const trouvees = ids.map((id) => liste.find((c) => c.id === id));
+    const fichiers = ids.map((id) => index.cheminPrincipal(id));
+    const cwds = new Set(trouvees.map((c) => String(c?.cwd || '').replace(/\\/g, '/').toLowerCase()));
+    if (trouvees.some((c) => !c) || fichiers.some((f) => !f) || cwds.size !== 1) return null;
+    return { fichiers, cwd: trouvees[0].cwd };
+  };
+
   const serveur = http.createServer(async (req, res) => {
     try {
       if (!requeteSure(req)) return envoyer(res, 403, erreur('refusee'));
@@ -256,6 +291,7 @@ export function demarrerServeur({ port: portDemande = 4747, ouvrirNavigateur = f
           avocat: { ...lireAvocat(), installe: cat.some((x) => x.nom === 'avocat' && x.etat !== 'absent') },
           relais: { installe: cat.some((x) => x.nom === 'relais' && x.etat !== 'absent') },
           routage: lireRoutage(),
+          learn2skills: lireL2S(),
         });
       }
       if (req.method === 'GET' && p === '/api/conversations') return envoyer(res, 200, index.liste());
@@ -291,6 +327,11 @@ export function demarrerServeur({ port: portDemande = 4747, ouvrirNavigateur = f
       // Node.js of the user's PATH (the plugins' hooks need it); ?forcer=1 skips the few-minutes cache.
       if (req.method === 'GET' && p === '/api/node') return envoyer(res, 200, await gestion.verifierNode({ forcer: url.searchParams.get('forcer') === '1' }));
       if (req.method === 'GET' && p === '/api/skills/externes') return envoyer(res, 200, skillsExternes(langueSysteme()));
+      // Every slash command (Claude Code, plugins, your skills, the project's), read-only.
+      if (req.method === 'GET' && p === '/api/commandes') {
+        const r = commandes(url.searchParams.get('projet') || '');
+        return envoyer(res, r.ok ? 200 : 400, r);
+      }
 
       // Memory tab (memoire.mjs): what Claude recorded and which instruction files it loaded.
       if (req.method === 'GET' && p === '/api/memoire') return envoyer(res, 200, memoire.lire(index.vue().projets.map((x) => x.cwd)));
@@ -362,6 +403,51 @@ export function demarrerServeur({ port: portDemande = 4747, ouvrirNavigateur = f
         const b = await lireCorps(req);
         if (!b || typeof b.actif !== 'boolean') return envoyer(res, 400, erreur('actif'));
         return envoyer(res, 200, ecrireRoutage(b.actif, '', b.actif ? index.profilsProjets() : []));
+      }
+      // learn2skills switch + "announcement seen" flag (both optional, booleans only).
+      if (req.method === 'GET' && p === '/api/learn2skills') return envoyer(res, 200, lireL2S());
+      if (req.method === 'POST' && p === '/api/learn2skills') {
+        const b = await lireCorps(req);
+        const ok = b && typeof b === 'object' && !Array.isArray(b) && ('actif' in b || 'vue' in b)
+          && (!('actif' in b) || typeof b.actif === 'boolean') && (!('vue' in b) || typeof b.vue === 'boolean');
+        if (!ok) return envoyer(res, 400, erreur('l2s'));
+        return envoyer(res, 200, ecrireL2S({ actif: b.actif, vue: b.vue }));
+      }
+
+      // "Skill analysis" tab (skills-analyse.mjs): two independent claude -p runs without any tool, the result
+      // comes back as JSON lines (steps, then the candidates). The page leaving closes the request = stops claude.
+      // Before the analysis (read-only, never calls claude): how much text would be sent (same extraction and limit as
+      // the analysis) and what the installed skills already cost per session. ?ids=a,b ; without ids: installed skills only.
+      if (req.method === 'GET' && p === '/api/analyse-skills/estimer') {
+        const brut = String(url.searchParams.get('ids') || '');
+        if (!brut) return envoyer(res, 200, { ok: true, conversations: 0, installes: analyseSkills.coutInstalles(undefined) });
+        const choisies = brut.length <= 400 ? conversationsAnalyse(brut.split(',')) : null;
+        if (!choisies) return envoyer(res, 400, erreur('analyse'));
+        const e = await analyseSkills.estimerAnalyse(choisies.fichiers, choisies.cwd);
+        return envoyer(res, 200, { ok: true, conversations: choisies.fichiers.length, ...e, installes: analyseSkills.coutInstalles(choisies.cwd) });
+      }
+      if (req.method === 'POST' && p === '/api/analyse-skills/analyser') {
+        const b = await lireCorps(req);
+        const choisies = conversationsAnalyse(b?.ids);
+        if (!choisies) return envoyer(res, 400, erreur('analyse'));
+        const { fichiers } = choisies;
+        if (analyseSkills.occupe()) return envoyer(res, 409, { ok: false, message: tr(ERREURS.occupe) });
+        res.writeHead(200, { ...ENTETES, 'Content-Type': 'application/x-ndjson; charset=utf-8' });
+        res.flushHeaders();
+        const lancee = analyseSkills.analyserConversations({ fichiers, cwd: choisies.cwd }, (ev) => {
+          if (res.writableEnded) return;
+          res.write(`${JSON.stringify(ev)}\n`);
+          if (ev.type === 'fin' || ev.type === 'erreur') res.end();
+        });
+        res.on('close', () => { if (!res.writableFinished) lancee.annuler(); });
+        return;
+      }
+      if (req.method === 'POST' && p === '/api/analyse-skills/creer') {
+        const b = await lireCorps(req);
+        if (!b || typeof b !== 'object') return envoyer(res, 400, erreur('json'));
+        const r = analyseSkills.creerSkills(b);
+        const { status, ...corps } = r;
+        return envoyer(res, status, corps);
       }
       if (req.method === 'POST' && p === '/api/avocat') {
         const b = await lireCorps(req);

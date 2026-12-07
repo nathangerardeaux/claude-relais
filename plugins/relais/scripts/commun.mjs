@@ -162,6 +162,10 @@ const TEXTES = {
     ligne: (n, t) => `ligne ${n} : ${t}`,
     supprime: 'supprimé',
     sections: ['Prochaine étape', 'Vérifié / pas vérifié', 'En attente du feu vert'],
+    // learn2skills (skill delivered with the plugin): suggestion added ONCE per session to the relay suggestion.
+    proposeL2S: (c) => `Au vu de ta longue session, je te propose de décortiquer la conversation pour en tirer des skills qui te faciliteront la vie : tape ${c} ou dis-moi de le faire.`,
+    noteL2S: (c, t) => `[learn2skills] Suggestion faite à l'utilisateur : ${c}. S'il accepte (même avec ses mots), lance le skill relais:learn2skills ; jamais de toi-même.${t ? ` Journal : ${t}` : ''}`,
+    noteDemandeL2S: (t) => `[learn2skills] Journal de cette conversation à analyser : ${t || '(inconnu : le script le cherche dans le dossier du projet)'}. Passe-le au script avec --transcript.`,
   },
   en: {
     avertir: (c) => `Relay: this conversation is ${c} tokens, re-read on every action. Consider /relais once the current step is done.`,
@@ -217,9 +221,23 @@ const TEXTES = {
     ligne: (n, t) => `line ${n}: ${t}`,
     supprime: 'deleted',
     sections: ['Next step', 'Verified / not verified', 'Waiting for go-ahead'],
+    proposeL2S: (c) => `Given how long this session has run, I suggest digging through the conversation to pull out skills that will make your life easier: type ${c} or tell me to do it.`,
+    noteL2S: (c, t) => `[learn2skills] Suggestion made to the user: ${c}. If they accept (even in their own words), run the relais:learn2skills skill; never on your own.${t ? ` Log: ${t}` : ''}`,
+    noteDemandeL2S: (t) => `[learn2skills] Log of the conversation to analyse: ${t || '(unknown: the script looks for it in the project folder)'}. Pass it to the script with --transcript.`,
   },
 };
 export const T = () => TEXTES[langue()];
+
+// learn2skills (skill delivered with the plugin, on by default): the gauge adds one suggestion per session to
+// the relay suggestion. The switch is <config>/relais/learn2skills.json { actif, depuis, vue }, written by
+// the dashboard (Settings); absent, unreadable or without actif:false = on. RELAIS_LEARN2SKILLS: other file (tests).
+export const fichierL2S = () => process.env.RELAIS_LEARN2SKILLS || path.join(dossierClaude(), 'relais', 'learn2skills.json');
+export function learn2skillsActif() {
+  try { return JSON.parse(fs.readFileSync(fichierL2S(), 'utf8'))?.actif !== false; } catch { return true; }
+}
+// The name to type: the plugin is called relais whether it comes from the marketplace or from the skills-dir
+// copy (relais@skills-dir), so the skill is relais:learn2skills in both cases.
+export const COMMANDE_L2S = '/relais:learn2skills';
 
 export function sortieJSON(obj) {
   process.stdout.write(JSON.stringify(obj));

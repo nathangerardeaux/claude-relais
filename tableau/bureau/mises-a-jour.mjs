@@ -3,13 +3,17 @@
 // each need a click in the Paramètres page. No downgrade, no pre-release. Offline / no release / 404:
 // a calm message, never a blocking error. Security: HTTPS from the configured repo only, and the
 // downloaded installer is checked against the sha512 of latest.yml before running (electron-updater).
-import { app } from 'electron';
+// macOS: the app is not signed with an Apple Developer ID, so it cannot update itself: it checks the
+// latest release through the GitHub API and only offers to open its page (maj-mac.mjs, `manuel: true`).
+import { app, net, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import updater from 'electron-updater';
 import { tr } from '../langue.mjs';
+import { lireReleaseMac, pageAutorisee, plusRecente } from './maj-mac.mjs';
 
 const { autoUpdater } = updater;
+const MAC = process.platform === 'darwin';
 const SIX_HEURES = 6 * 3600e3;
 
 // Messages shown in the Paramètres page, translated when read (the system language is only known once
@@ -33,14 +37,22 @@ function texteNotes(notes) {
     .replace(/\n{3,}/g, '\n\n').trim().slice(0, 5000);
 }
 
-// owner/repo from resources/app-update.yml (written by electron-builder from build.publish).
+// { owner, repo } from resources/app-update.yml (written by electron-builder from build.publish).
+// macOS: from the app's own package.json (relaisMaj, set by outils/config-mac.cjs): no app-update.yml
+// without a signed zip target.
+const NOM_GITHUB = /^[A-Za-z0-9_.-]{1,100}$/;
 function lireSource() {
+  let owner, repo;
   try {
-    const t = fs.readFileSync(path.join(process.resourcesPath, 'app-update.yml'), 'utf8');
-    const owner = t.match(/^owner:\s*(.+)$/m)?.[1].trim();
-    const repo = t.match(/^repo:\s*(.+)$/m)?.[1].trim();
-    return owner && repo ? `github.com/${owner}/${repo}` : null;
+    if (MAC) {
+      ({ owner, repo } = JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')).relaisMaj || {});
+    } else {
+      const t = fs.readFileSync(path.join(process.resourcesPath, 'app-update.yml'), 'utf8');
+      owner = t.match(/^owner:\s*(.+)$/m)?.[1].trim();
+      repo = t.match(/^repo:\s*(.+)$/m)?.[1].trim();
+    }
   } catch { return null; }
+  return NOM_GITHUB.test(owner || '') && NOM_GITHUB.test(repo || '') ? { owner, repo } : null;
 }
 
 /**
@@ -50,8 +62,10 @@ function lireSource() {
  * @param {boolean} [o.automatique=true] check 10 s after launch, then every 6 h
  */
 export function creerMisesAJour({ cache, avantInstallation, automatique = true }) {
-  const source = app.isPackaged ? lireSource() : null;
-  const maj = { statut: 'inactif', cle: '', version: '', notes: '', pourcentage: 0, recu: 0, total: 0, derniere: '', source: source || '' };
+  const depot = app.isPackaged ? lireSource() : null;
+  const source = depot ? `github.com/${depot.owner}/${depot.repo}` : null;
+  const maj = { statut: 'inactif', cle: '', version: '', notes: '', pourcentage: 0, recu: 0, total: 0, derniere: '', source: source || '', manuel: MAC };
+  let pageMac = ''; // macOS: release page to open (checked by pageAutorisee)
   if (!app.isPackaged) Object.assign(maj, { statut: 'desactive', cle: 'dev' });
   else if (!source) Object.assign(maj, { statut: 'desactive', cle: 'sansInstallateur' });
   const actif = maj.statut !== 'desactive';
@@ -65,7 +79,7 @@ export function creerMisesAJour({ cache, avantInstallation, automatique = true }
     }
   };
 
-  if (actif) {
+  if (actif && !MAC) {
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.allowPrerelease = false;
@@ -83,11 +97,27 @@ export function creerMisesAJour({ cache, avantInstallation, automatique = true }
     });
   }
 
+  // macOS: latest release through the GitHub API (HTTPS, main process); a newer one with a .dmg = "disponible".
+  async function verifierMac() {
+    const r = await net.fetch(`https://api.github.com/repos/${depot.owner}/${depot.repo}/releases/latest`,
+      { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Relais' }, cache: 'no-store' });
+    if (r.status === 404) return Object.assign(maj, { statut: 'aucune', cle: 'aucunePubliee' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const info = lireReleaseMac(await r.json(), depot.owner, depot.repo);
+    if (info && plusRecente(info.version, app.getVersion())) {
+      pageMac = info.page;
+      Object.assign(maj, { statut: 'disponible', version: info.version, notes: texteNotes(info.notes), cle: '' });
+    } else {
+      Object.assign(maj, { statut: 'aucune', cle: 'aJour' });
+    }
+  }
+
   async function verifier() {
     if (!actif || ['verification', 'telechargement', 'pret'].includes(maj.statut)) return maj;
     Object.assign(maj, { statut: 'verification', cle: '' });
     try {
-      await autoUpdater.checkForUpdates();
+      if (MAC) await verifierMac();
+      else await autoUpdater.checkForUpdates();
       if (maj.statut === 'verification') Object.assign(maj, { statut: 'aucune', cle: 'aJour' });
     } catch (err) { classer(err); }
     maj.derniere = new Date().toISOString();
@@ -95,6 +125,10 @@ export function creerMisesAJour({ cache, avantInstallation, automatique = true }
   }
   function telecharger() {
     if (!actif || maj.statut !== 'disponible') return maj;
+    if (MAC) { // opens the release page in the browser; the user downloads the .dmg
+      if (pageAutorisee(pageMac, depot.owner, depot.repo)) shell.openExternal(pageMac).catch(() => {});
+      return maj;
+    }
     Object.assign(maj, { statut: 'telechargement', pourcentage: 0, recu: 0, total: 0, cle: '' });
     autoUpdater.downloadUpdate().catch(() => {
       if (maj.statut === 'telechargement') Object.assign(maj, { statut: 'disponible', cle: 'interrompu' });
@@ -102,7 +136,7 @@ export function creerMisesAJour({ cache, avantInstallation, automatique = true }
     return maj;
   }
   function installer() {
-    if (!actif || maj.statut !== 'pret') return { ok: false, message: tr(MESSAGES.rienATelecharger) };
+    if (!actif || MAC || maj.statut !== 'pret') return { ok: false, message: tr(MESSAGES.rienATelecharger) };
     // Answer the click first, then quit: installer run silently (the user has just asked for it), app reopened after.
     setTimeout(async () => { try { await avantInstallation?.(); } finally { autoUpdater.quitAndInstall(true, true); } }, 300);
     return { ok: true, message: tr(MESSAGES.installation) };

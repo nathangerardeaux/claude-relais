@@ -195,6 +195,13 @@ process.stdout.write(sousSuite.stdout || '');
 const bilanRegistre = String(sousSuite.stdout).match(/registre: (\d+) passed, (\d+) failed/);
 if (bilanRegistre) { ok += Number(bilanRegistre[1]); ko += Number(bilanRegistre[2]); } else { ko++; console.log(`FAIL registry suite did not run: ${String(sousSuite.stderr).slice(0, 300)}`); }
 
+// learn2skills: gauge suggestion, switch, the skill's scripts, installation, version.
+console.log('\n---- learn2skills ----');
+const sousSuiteL2S = spawnSync(process.execPath, [path.join(ici, 'tester-learn2skills.mjs')], { encoding: 'utf8' });
+process.stdout.write(sousSuiteL2S.stdout || '');
+const bilanL2S = String(sousSuiteL2S.stdout).match(/learn2skills: (\d+) passed, (\d+) failed/);
+if (bilanL2S) { ok += Number(bilanL2S[1]); ko += Number(bilanL2S[2]); } else { ko++; console.log(`FAIL learn2skills suite did not run: ${String(sousSuiteL2S.stderr).slice(0, 300)}`); }
+
 fs.rmSync(HOME, { recursive: true, force: true });
 console.log(`\n${ok} passed, ${ko} failed (temporary folders deleted)`);
 process.exit(ko ? 1 : 0);
@@ -292,7 +299,7 @@ async function suiteV2() {
     const an = C.analyserRelais(relaisSelonNote);
     verif(`v2 auto note gives the format: "# <topic>" + the 3 checked sections + limits, compact (${lg})`,
       titres.length === 4 && /^# /.test(titres[0]) && an.manquantes.length === 0 && /60 (lignes|lines)/.test(ac(r)) && /6[  ,]000/.test(ac(r))
-      && C.titreRelais(relaisSelonNote, 'auto_x.md') === (lg === 'fr' ? 'Sujet' : 'Topic') && ac(r).length < 800, `${ac(r).length} car. ${JSON.stringify(titres)}`);
+      && C.titreRelais(relaisSelonNote, 'auto_x.md') === (lg === 'fr' ? 'Sujet' : 'Topic') && ac(r).replace(/ \[learn2skills\][\s\S]*$/, '').length < 800, `${ac(r).length} car. ${JSON.stringify(titres)}`);
   }
 
   // ---- Normal resume + a-ranger.md + tally ----

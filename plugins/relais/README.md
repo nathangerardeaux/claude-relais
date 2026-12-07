@@ -181,6 +181,24 @@ a measured rule saying which model to delegate to. 48 runs: a large inventory co
 subagent at the same quality, small tasks are cheapest done directly, and Haiku loses half the quality on
 reasoning and writing. Details in [docs/routage.md](../../docs/routage.md) (in French).
 
+**learn2skills** (a skill delivered with the plugin, on by default): when the gauge suggests a relay, it adds
+ONE more sentence, once per session and in the same message: dig through the conversation to pull out skills.
+Type `/relais:learn2skills` (the name is the same with the marketplace install and with the `relais@skills-dir`
+copy, the plugin is called `relais` in both) or just tell Claude to do it. The skill runs
+`skills/learn2skills/scripts/learn2skills.mjs`: `extraire` writes a compact extract of the conversation (your
+messages, Claude's texts, tool names and commands, errors; no tool results; secrets, e-mails and your home
+folder masked) into a temporary file, `inventaire` lists the skills you already have (user, project, plugins,
+marketplaces). Two independent subagents (`sonnet`) then propose and verify candidates, you pick which to create
+and, for each, where: `<CLAUDE_CONFIG_DIR or ~/.claude>/skills/<name>/SKILL.md` (all projects) or
+`<project>/.claude/skills/<name>/SKILL.md` (this project). `ecrire` validates the name, refuses secrets,
+e-mails and personal paths, and **never overwrites** an existing skill. New skills are loaded by sessions
+opened afterwards.
+
+To turn the suggestion off: dashboard, Settings, **learn2skills** card (it writes
+`<CLAUDE_CONFIG_DIR or ~/.claude>/relais/learn2skills.json`, `{"actif": false}`; absent or unreadable = on).
+The skill itself stays usable by hand, and so does the **Skill analysis** tab of the dashboard, which does the
+same job from the app. Tests: `node scripts/tester-learn2skills.mjs` (also run by `tester.mjs`).
+
 Measure your own numbers with the simulator: [section 8](#8-measure-your-own-savings).
 
 ---

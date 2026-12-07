@@ -1,0 +1,66 @@
+# Builds the Mac version of the Relais app (universal .dmg: Intel + Apple Silicon) on a GitHub macOS
+# runner, since a .dmg can only be made on macOS (macOS minutes are free on a public repository).
+# Started by hand (Actions tab > "Appli Mac" > Run
+# workflow, or `gh workflow run mac.yml`). Publishes nothing: the .dmg is a downloadable artifact of
+# the run (kept 30 days). Attaching it to a release is a separate, manual step.
+# Not signed with an Apple Developer ID (ad-hoc signature): see tableau/bureau/outils/config-mac.cjs.
+name: Appli Mac
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tableau/bureau
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tableau/bureau/package-lock.json
+
+      - name: Dépendances
+        run: npm ci
+
+      - name: Tests du tableau sur macOS
+        working-directory: .
+        run: node tableau/tester.mjs
+
+      - name: Construction (.dmg universel)
+        run: npm run construire:mac
+
+      - name: Vérifications (architectures, signature ad hoc)
+        run: |
+          app="dist/mac-universal/Relais.app"
+          lipo -archs "$app/Contents/MacOS/Relais"
+          lipo -archs "$app/Contents/MacOS/Relais" | grep -q x86_64
+          lipo -archs "$app/Contents/MacOS/Relais" | grep -q arm64
+          codesign --verify --deep --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -E "Signature|Identifier"
+          ls -lh dist/*.dmg
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Relais-mac
+          path: tableau/bureau/dist/*.dmg
+          retention-days: 30
+          if-no-files-found: error
+
+      # After the checks and the upload: in test mode the app writes its profile next to its binary
+      # (donnees-test, inside Relais.app), which breaks the signature of this unpacked copy.
+      - name: Test fumée de l'appli construite
+        env:
+          ELECTRON_ENABLE_LOGGING: '1'
+          FUMEE_DELAI: '120'
+        run: node outils/fumee.mjs --exe

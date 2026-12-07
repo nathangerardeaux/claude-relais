@@ -1,0 +1,8 @@
+{
+  "name": "apprendre",
+  "version": "1.0.0",
+  "description": "Learn a command-line / code know-how shown in a video: Claude fetches the subtitles and key frames of a YouTube video (or a local file), writes a skill from it, then practises in a sandbox and fixes that skill after every failure. Nothing changes in the model.",
+  "author": { "name": "nathangerardeaux" },
+  "license": "GPL-3.0-or-later",
+  "keywords": ["learn", "video", "youtube", "tutorial", "skill", "transcript", "yt-dlp", "ffmpeg"]
+}

@@ -1,6 +1,6 @@
 // Tests for the relais dashboard. Everything happens in a TEMPORARY folder (fake logs, fake ~/.claude,
 // fake `claude` command): the real ~/.claude is never read nor written. Usage: node tableau/tester.mjs
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,6 +21,13 @@ const { Index, total, detailTour } = await import('./analyse.mjs');
 
 let ok = 0, ko = 0;
 const verif = (nom, cond, detail = '') => { cond ? ok++ : ko++; console.log(`${cond ? 'OK  ' : 'FAIL'} ${nom}${detail ? ' — ' + detail : ''}`); };
+// Tests that only make sense on Windows (cmd.exe, npm's .cmd launcher): run on win32, counted as "ignored" elsewhere.
+const WIN = process.platform === 'win32';
+let ignores = 0;
+const verifWin = (nom, cond, detail = '') => { if (WIN) return verif(nom, cond, detail); ignores++; console.log(`SKIP ${nom} (propre à Windows)`); };
+// Same folder, whatever the link in between (macOS: the temporary folder /var is a link to /private/var).
+const reel = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+const memeDossier = (a, b) => reel(a).toLowerCase() === reel(b).toLowerCase();
 const L = (o) => JSON.stringify(o) + '\n';
 const usage = (i, r, c, o) => ({ input_tokens: i, cache_read_input_tokens: r, cache_creation_input_tokens: c, output_tokens: o });
 const ts = (min) => new Date(Date.UTC(2026, 9, 4, 10, min)).toISOString();
@@ -496,6 +503,7 @@ const ETAT_PLUGINS = path.join(TMP, 'faux-plugins.json');
 const APPELS = path.join(TMP, 'faux-appels.jsonl');
 const CHAT_APPELS = path.join(TMP, 'faux-chat.jsonl');
 const SESSION_FAUX = '11111111-2222-4333-8444-555555555555';
+const FAUX_ANALYSE = path.join(TMP, 'faux-analyse.json'); // answers of the fake for the skill analysis tab, per phase
 fs.writeFileSync(ETAT_PLUGINS, JSON.stringify({ global: { 'taste-skill@taste-skill': true, 'avocat@skills-dir': true }, local: {} }));
 fs.writeFileSync(FAUX, `import fs from 'node:fs';
 const a = process.argv.slice(2);
@@ -524,6 +532,18 @@ if (a[0] === 'plugin') {
   let entree = '';
   for await (const c of process.stdin) entree += c;
   fs.appendFileSync(${JSON.stringify(CHAT_APPELS)}, JSON.stringify({ args: a, cwd: process.cwd(), stdin: entree }) + '\\n');
+  // Skill analysis tab (skills-analyse.mjs): the system prompt tells the phase; answers come from a file.
+  const cadre = a[a.indexOf('--system-prompt') + 1] || '';
+  if (/skill analysis assistant|independent verifier/.test(cadre)) {
+    const phase = /independent verifier/.test(cadre) ? 'verification' : 'analyse';
+    const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(FAUX_ANALYSE)}, 'utf8'));
+    if (cfg.erreur === phase) { console.error('panne du faux claude'); process.exit(1); }
+    console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: ${JSON.stringify(SESSION_FAUX)}, tools: [] }));
+    if (cfg.lent === phase) await new Promise((r) => setTimeout(r, 30000));
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: cfg[phase], session_id: ${JSON.stringify(SESSION_FAUX)},
+      ...(cfg.sansUsage ? {} : { usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 100, output_tokens: 20 }, total_cost_usd: 0.42 }) }));
+    process.exit(0);
+  }
   if (entree.includes('ERREUR')) { console.error('panne du faux claude'); process.exit(1); }
   const i = a.indexOf('--resume');
   const session = i >= 0 ? a[i + 1] : ${JSON.stringify(SESSION_FAUX)};
@@ -539,16 +559,25 @@ if (a[0] === 'plugin') {
   console.log(JSON.stringify(c ? { loggedIn: true, authMethod: 'claude.ai', email: 'test@example.com', orgName: 'Org test', subscriptionType: 'max', projectsDirectory: ${JSON.stringify(PROJETS)} } : { loggedIn: false }));
 }`);
 const appels = () => { try { return fs.readFileSync(APPELS, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x.args[0] !== 'auth'); } catch { return []; } };
-// Fake npm (a .cmd, like the real one): goes through gestion.mjs's cmd.exe path. Only folder in the server's PATH.
+// Fake npm, pipx, npx, uv, node (a .cmd on Windows: goes through gestion.mjs's cmd.exe path; a shell script elsewhere). Only folder in the server's PATH.
 const BIN = path.join(TMP, 'bin');
 const ARGS_NPM = path.join(TMP, 'npm-args.txt');
 const ARGS_UV = path.join(TMP, 'uv-args.txt');
 const ARGS_PIPX = path.join(TMP, 'pipx-args.txt');
 fs.mkdirSync(BIN);
-fs.writeFileSync(path.join(BIN, 'npm.cmd'), `@echo %*> "${ARGS_NPM}"\r\n`);
-fs.writeFileSync(path.join(BIN, 'pipx.cmd'), `@echo %*> "${ARGS_PIPX}"\r\n`); // the fake uv.cmd is written later, in the test
+// A fake program in BIN: a .cmd (what the server looks for on Windows) AND an executable shell script
+// (what it looks for on macOS / Linux). Each side ignores the other file.
+const fauxProgramme = (nom, cmd, sh) => {
+  fs.writeFileSync(path.join(BIN, `${nom}.cmd`), `${cmd}\r\n`);
+  const f = path.join(BIN, nom);
+  fs.writeFileSync(f, `#!/bin/sh\n${sh}\n`);
+  fs.chmodSync(f, 0o755);
+};
+const retirerProgramme = (nom) => { fs.rmSync(path.join(BIN, `${nom}.cmd`), { force: true }); fs.rmSync(path.join(BIN, nom), { force: true }); };
+fauxProgramme('npm', `@echo %*> "${ARGS_NPM}"`, `echo "$@" > "${ARGS_NPM}"`);
+fauxProgramme('pipx', `@echo %*> "${ARGS_PIPX}"`, `echo "$@" > "${ARGS_PIPX}"`); // the fake uv is written later, in the test
 const ARGS_NPX = path.join(TMP, 'npx-args.txt');
-fs.writeFileSync(path.join(BIN, 'npx.cmd'), `@echo %CD%^|%*> "${ARGS_NPX}"\r\n`); // folder it ran in | arguments
+fauxProgramme('npx', `@echo %CD%^|%*> "${ARGS_NPX}"`, `echo "$(pwd -P)|$@" > "${ARGS_NPX}"`); // folder it ran in | arguments
 fs.writeFileSync(path.join(CLAUDE, '.claude.json'), JSON.stringify({ oauthAccount: { displayName: 'Testeur' } }));
 
 // A server in its own process, in the given language (TABLEAU_LANGUE).
@@ -806,11 +835,11 @@ try {
     && trois.join(' | ') === 'plugin marketplace add affaan-m/ECC --json | plugin install ecc@ecc --json | plugin disable ecc@ecc --scope user --json', trois.join(' | '));
   verif('externes: unknown card refused', (await post('/api/externes/installer', { id: 'inconnu' })).status === 400 && (await post('/api/externes/installer', { id: 'awesome-design-md' })).status === 400);
   r = await post('/api/externes/installer', { id: 'vercel' });
-  verif('externes: npm (.cmd) started through cmd.exe with fixed arguments', r.status === 200 && fs.readFileSync(ARGS_NPM, 'utf8').trim() === 'install -g vercel', `${r.status} ${fs.existsSync(ARGS_NPM) ? fs.readFileSync(ARGS_NPM, 'utf8') : 'absent'}`);
+  verif('externes: npm started with fixed arguments (through cmd.exe for a .cmd on Windows)', r.status === 200 && fs.readFileSync(ARGS_NPM, 'utf8').trim() === 'install -g vercel', `${r.status} ${fs.existsSync(ARGS_NPM) ? fs.readFileSync(ARGS_NPM, 'utf8') : 'absent'}`);
   const lire = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim() : 'absent');
   r = await post('/api/externes/installer', { id: 'graphify' });
   verif('externes: uv missing -> pipx install (Python tool)', r.status === 200 && lire(ARGS_PIPX) === 'install graphifyy' && (await r.json()).message.includes('(pipx)'), `${r.status} ${lire(ARGS_PIPX)}`);
-  fs.writeFileSync(path.join(BIN, 'uv.cmd'), `@echo %*> "${ARGS_UV}"\r\n`);
+  fauxProgramme('uv', `@echo %*> "${ARGS_UV}"`, `echo "$@" > "${ARGS_UV}"`);
   r = await post('/api/externes/installer', { id: 'graphify' });
   const mUv = r.status === 200 ? (await r.json()).message : '';
   verif('externes: uv tool install only, never "graphify install" (no CLAUDE.md, no hooks)', lire(ARGS_UV) === 'tool install graphifyy' && mUv.includes('(uv)') && mUv.includes('--code-only'), `${r.status} ${lire(ARGS_UV)} ${mUv}`);
@@ -822,7 +851,7 @@ try {
   r = await post('/api/externes/skills', { id: 'remotion', projet: PROJ });
   const [ouNpx, argsNpx] = lire(ARGS_NPX).split('|');
   verif('skills: npx skills add run INSIDE the chosen project, skills copied (project only, never -g)', r.status === 200
-    && path.resolve(ouNpx.trim()).toLowerCase() === reelProj.toLowerCase()
+    && memeDossier(ouNpx.trim(), reelProj)
     && argsNpx === '-y skills add remotion-dev/skills -a claude-code -s remotion-best-practices remotion-create remotion-markup remotion-render --copy -y', `${r.status} ${lire(ARGS_NPX)}`);
   fs.rmSync(ARGS_NPX, { force: true });
   const sRefus = await Promise.all([post('/api/externes/skills', { id: 'graphify', projet: PROJ }), post('/api/externes/skills', { id: 'remotion', projet: 'relatif' }),
@@ -848,7 +877,7 @@ try {
   // ---- Node.js check through the real server: its PATH only holds BIN, where the fake node.cmd goes
   {
     const noeud = async (forcer = true) => (await get(`/api/node${forcer ? '?forcer=1' : ''}`)).json();
-    const ecrireNoeud = (v) => fs.writeFileSync(path.join(BIN, 'node.cmd'), `@echo ${v}\r\n`);
+    const ecrireNoeud = (v) => fauxProgramme('node', `@echo ${v}`, `echo ${v}`);
     const n0 = await noeud();
     verif('node (api): no node on the PATH = absent, minimum 18', n0.etat === 'absent' && n0.version === '' && n0.minimum === 18, JSON.stringify(n0));
     ecrireNoeud('v16.20.2');
@@ -860,7 +889,7 @@ try {
     const n20 = await noeud();
     verif('node (api): node 20.11.0 = ok (forcer=1 probes again)', n20.etat === 'ok' && n20.version === '20.11.0', JSON.stringify(n20));
     verif('node (api): foreign Host or other site refused', (await brut('/api/node', { Host: 'evil.example' })) === 403 && (await brut('/api/node', { 'Sec-Fetch-Site': 'cross-site' })) === 403);
-    fs.rmSync(path.join(BIN, 'node.cmd'));
+    retirerProgramme('node');
   }
   // ---- plugin installed twice (app copy + marketplace), from installed_plugins.json
   {
@@ -924,7 +953,7 @@ try {
       && evs.filter((e) => e.type === 'texte').length === 2 && fin.type === 'fin' && fin.session === SESSION_FAUX, JSON.stringify(evs).slice(0, 300));
     verif('chat: claude -p with no tool, safe mode, no skill, no MCP, its own system prompt, in its own folder', c1.args[0] === '-p' && c1.args.at(-2) === '--tools' && c1.args.at(-1) === ''
       && ['--safe-mode', '--disable-slash-commands', '--strict-mcp-config'].every((o) => c1.args.includes(o)) && c1.args[c1.args.indexOf('--system-prompt') + 1]?.includes('relais-action')
-      && !c1.args.includes('--resume') && path.resolve(c1.cwd).toLowerCase() === path.join(CLAUDE, 'relais', 'regles-chat').toLowerCase(), JSON.stringify(c1.args.map((x) => x.slice(0, 30))));
+      && !c1.args.includes('--resume') && memeDossier(c1.cwd, path.join(CLAUDE, 'relais', 'regles-chat')), JSON.stringify(c1.args.map((x) => x.slice(0, 30))));
     verif('chat: first message = registry + known folders + the message, on stdin (never in the arguments)', c1.stdin.includes('<registre>') && c1.stdin.includes(id)
       && c1.stdin.includes('D:\\un-projet') && c1.stdin.endsWith('fin') && !c1.args.some((x) => x.includes('RENVOIE')));
     verif('chat: proposals turned into cards (known id kept, unknown id dropped), blocks replaced by a marker where they were', fin.actions?.length === 1 && fin.actions[0].action === 'desactiver'
@@ -957,6 +986,213 @@ try {
       ...Array.from({ length: 12 }, () => bloc({ action: 'activer', id: 'a1' }))].join('\n'), new Set(['a1']));
     verif('chat: only known actions and fields kept (no id, actif, dates), bad type dropped, 10 proposals at most', x.actions.length === 10
       && JSON.stringify(x.actions[0]) === JSON.stringify({ action: 'modifier', id: 'a1', champs: { texte: 'Nouveau', type: 'piege' }, pourquoi: '' }) && x.ignorees === 6 && (x.texte.match(/\u0001\d+\u0001/g) || []).length === 10 && x.texte.replace(/\u0001\d+\u0001/g, '').trim() === '', JSON.stringify(x).slice(0, 300));
+  }
+  // ---- learn2skills: switch, announcement flag, skill analysis tab (skills-analyse.mjs) against the fake claude
+  {
+    const fL2S = path.join(CLAUDE, 'relais', 'learn2skills.json');
+    const e0 = (await (await get('/api/etat')).json()).learn2skills;
+    verif('learn2skills: on by default, announcement not seen, no file written', e0?.actif === true && e0.vue === false && !fs.existsSync(fL2S), JSON.stringify(e0));
+    const mauvaisL = await Promise.all([post('/api/learn2skills', { actif: 'oui' }), post('/api/learn2skills', {}), post('/api/learn2skills', { vue: 1 }), post('/api/learn2skills', [true]), post('/api/learn2skills', { actif: true, vue: 'x' })]);
+    verif('learn2skills: bad values (not boolean, empty, array) refused, no file written', mauvaisL.every((x) => x.status === 400) && !fs.existsSync(fL2S), mauvaisL.map((x) => x.status).join());
+    verif('learn2skills: POST without X-Relais, from another site or with another content type refused',
+      (await post('/api/learn2skills', { actif: false }, { 'Content-Type': 'application/json' })).status === 403
+      && (await post('/api/learn2skills', { actif: false }, { 'Content-Type': 'application/json', 'X-Relais': '1', Origin: 'https://evil.example' })).status === 403
+      && (await post('/api/learn2skills', { actif: false }, { 'Content-Type': 'text/plain', 'X-Relais': '1' })).status === 403 && !fs.existsSync(fL2S));
+    const vue = await (await post('/api/learn2skills', { vue: true })).json();
+    verif('learn2skills: "seen" is remembered in the setting file, still on', vue.actif === true && vue.vue === true && JSON.parse(fs.readFileSync(fL2S, 'utf8')).vue === true && (await (await get('/api/etat')).json()).learn2skills.vue === true);
+    const { learn2skillsActif } = await import('../plugins/relais/scripts/commun.mjs');
+    verif('learn2skills: the plugin reads it on (same file)', learn2skillsActif() === true);
+    const off = await (await post('/api/learn2skills', { actif: false })).json();
+    verif('learn2skills: switched off = the file the gauge reads says so, "seen" kept, date set', off.actif === false && off.vue === true && !!off.depuis && learn2skillsActif() === false && (await (await get('/api/learn2skills')).json()).actif === false);
+    fs.writeFileSync(fL2S, '{ pas du json');
+    verif('learn2skills: a corrupt file means on (never silently off)', learn2skillsActif() === true && (await (await get('/api/learn2skills')).json()).actif === true);
+    await post('/api/learn2skills', { actif: false }); // the analysis tab below must work while the switch is off
+
+    const A = await import('./skills-analyse.mjs');
+    const K = await import('./coeur-skills.mjs');
+    const norm = (f) => fs.readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
+    verif('skill analysis: tableau/coeur-skills.mjs is identical to the learn2skills skill core (same engine)', norm(path.join(ici, 'coeur-skills.mjs')) === norm(path.join(ici, '..', 'plugins', 'relais', 'skills', 'learn2skills', 'scripts', 'coeur.mjs')));
+
+    // A conversation in a real folder (for the "this project" destination), with things that must be masked or left out.
+    const PROJ = path.join(TMP, 'projet-reel');
+    fs.mkdirSync(PROJ, { recursive: true });
+    const SID2 = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const dossier2 = path.join(PROJETS, 'projet-reel');
+    fs.mkdirSync(dossier2, { recursive: true });
+    fs.writeFileSync(path.join(dossier2, `${SID2}.jsonl`), [
+      L({ type: 'user', message: { role: 'user', content: 'Déploie avec npm run build puis rsync, mon mail est jean.dupont@exemple.fr et password=Sup3rSecret99' }, timestamp: ts(1), cwd: PROJ }),
+      L({ type: 'assistant', message: { id: 'm1', model: 'claude-opus-5-5', usage: usage(5, 100, 50, 20), content: [{ type: 'text', text: 'Je lance le build.' }, { type: 'tool_use', id: 'u1', name: 'Bash', input: { command: 'npm run build && rsync -av dist/ srv:/www' } }] }, timestamp: ts(2), cwd: PROJ }),
+      L({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u1', is_error: true, content: 'rsync: connexion refusée' }] }, timestamp: ts(3), cwd: PROJ }),
+      L({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'u1', content: 'GROSRESULTAT'.repeat(500) }] }, timestamp: ts(4), cwd: PROJ }),
+      L({ type: 'assistant', message: { id: 'm2', model: 'claude-opus-5-5', usage: usage(5, 200, 50, 20), content: [{ type: 'text', text: 'Il fallait ouvrir le port 22.' }] }, timestamp: ts(5), cwd: PROJ }),
+    ].join(''));
+    await post('/api/actualiser', {});
+    let vu2 = false;
+    for (let i = 0; i < 80 && !vu2; i++) { await new Promise((s) => setTimeout(s, 150)); vu2 = (await (await get('/api/conversations')).json()).some((c) => c.id === SID2); }
+    verif('skill analysis: the test conversation is indexed', vu2);
+
+    const lignesA = async (rep) => (await rep.text()).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const faux = (o) => fs.writeFileSync(FAUX_ANALYSE, JSON.stringify(o));
+    const appelsA = () => { try { return fs.readFileSync(CHAT_APPELS, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+    const analyser = (ids, h) => (h ? post('/api/analyse-skills/analyser', { ids }, h) : post('/api/analyse-skills/analyser', { ids }));
+    const CORPS = '# Déployer le site\n\n1. Lance `npm run build`.\n2. Copie `dist/` avec rsync.\n\nPiège : le port 22 doit être ouvert, sinon rsync refuse la connexion.';
+    const cand = (nom, plus = {}) => ({ nom, description: 'Déploie le site (build puis rsync). À utiliser quand on demande de publier ou de déployer.', utilite: 'Le déploiement est refait à chaque session.', preuves: ['npm run build puis rsync, deux fois', 'rsync refusé tant que le port 22 est fermé'], destination: 'projet', proche: null, corps: CORPS, ...plus });
+    faux({
+      analyse: JSON.stringify([cand('deployer-le-site'), cand('verifier-le-port', { destination: 'global' }), cand('Mauvais Nom'), cand('avec-secret', { corps: `${CORPS}\nexport TOKEN=ghp_${'a'.repeat(36)}` }),
+        cand('sans-preuve-valable'), cand('consigne-courte'), cand('personnel', { corps: `${CORPS}\nVoir C:\\Users\\jean\\notes.txt` })]),
+      verification: JSON.stringify([{ nom: 'deployer-le-site', verdict: 'garder', raison: 'Procédure répétée et piège réel.' },
+        { nom: 'verifier-le-port', verdict: 'garder', raison: 'Utile partout.', corrections: { destination: 'projet', corps: `${CORPS}\nAjout du vérificateur.` } },
+        { nom: 'sans-preuve-valable', verdict: 'rejeter', raison: 'Une seule fois, pas de preuve.' },
+        { nom: 'consigne-courte', verdict: 'garder', raison: 'Utile.', corrections: { corps: 'Retirer les chiffres de ce PC.' } }]),
+    });
+    const av = appelsA().length;
+    const rep = await analyser([SID2]);
+    const evs = await lignesA(rep);
+    const finA = evs.at(-1);
+    const nouveaux = appelsA().slice(av);
+    verif('skill analysis: steps announced (extraction, analyse, verification) then one result', rep.status === 200 && /ndjson/.test(rep.headers.get('content-type')) && evs.filter((e) => e.type === 'etape').map((e) => e.etape).join() === 'extraction,analyse,verification' && finA.type === 'fin', JSON.stringify(evs).slice(0, 200));
+    verif('skill analysis: two separate claude -p runs, no tool, safe mode, no skill, no MCP, own system prompt, own folder',
+      nouveaux.length === 2 && nouveaux.every((c) => c.args[0] === '-p' && c.args.at(-2) === '--tools' && c.args.at(-1) === '' && ['--safe-mode', '--disable-slash-commands', '--strict-mcp-config', '--system-prompt'].every((o) => c.args.includes(o)) && !c.args.includes('--resume')
+        && memeDossier(c.cwd, path.join(CLAUDE, 'relais', 'analyse-skills')))
+      && /skill analysis assistant/.test(nouveaux[0].args[nouveaux[0].args.indexOf('--system-prompt') + 1]) && /independent verifier/.test(nouveaux[1].args[nouveaux[1].args.indexOf('--system-prompt') + 1]), JSON.stringify(nouveaux.map((c) => c.args.length)));
+    const e1 = nouveaux[0]?.stdin || '';
+    verif('skill analysis: what Claude receives = compact extract on stdin (commands, errors, texts), big results left out, e-mail and secret masked, inventory present',
+      e1.includes('<conversation>') && e1.includes('npm run build && rsync') && e1.includes('rsync: connexion refusée') && e1.includes('Il fallait ouvrir le port 22') && !e1.includes('GROSRESULTAT') && !e1.includes('jean.dupont@exemple.fr') && !e1.includes('Sup3rSecret99')
+      && e1.includes('[e-mail]') && e1.includes('<inventaire>') && !nouveaux[0].args.some((x) => x.includes('npm run build')));
+    verif('skill analysis: the verifier gets the candidates as data to check (and the same extract)', (nouveaux[1]?.stdin || '').includes('<candidats>') && (nouveaux[1]?.stdin || '').includes('deployer-le-site') && (nouveaux[1]?.stdin || '').includes('<conversation>'));
+    const noms = (finA.candidats || []).map((c) => c.nom);
+    verif('skill analysis: bad name, secret, personal path dropped before the verifier; rejected one dropped by it; kept ones only', noms.join() === 'deployer-le-site,verifier-le-port,consigne-courte', noms.join());
+    verif('skill analysis: dropped ones listed with a reason, not offered', ['Mauvais Nom', 'avec-secret', 'personnel', 'sans-preuve-valable'].every((n) => finA.rejetes.some((x) => x.nom === n && x.raison)), JSON.stringify(finA.rejetes));
+    verif('skill analysis: the verifier\'s corrections are applied (destination, content) and rechecked', finA.candidats[1].destination === 'projet' && finA.candidats[1].corps.includes('Ajout du vérificateur'));
+    const cc = finA.candidats.find((c) => c.nom === 'consigne-courte');
+    verif('skill analysis: a much shorter "corps" correction is advice, not content: body kept, advice shown on the card', cc?.corps === CORPS && /Retirer les chiffres/.test(cc?.conseil || '') && /Retirer les chiffres/.test(cc?.verification || ''), JSON.stringify(cc));
+    verif('skill analysis: each card carries its SKILL.md preview (name + description header) and whether the name already exists',
+      finA.candidats[0].apercu.startsWith('---\nname: deployer-le-site\ndescription: ') && finA.candidats[0].existe?.global === false && finA.candidats[0].existe?.projet === false && !!finA.analyse);
+    verif('skill analysis: each card carries its estimated cost { liste, complet } (same function as the skill, on the SKILL.md as written)',
+      finA.candidats.every((c) => c.tokens && c.tokens.liste > 0 && c.tokens.complet > c.tokens.liste && JSON.stringify(c.tokens) === JSON.stringify(K.coutSkill(c)) && c.tokens.complet === K.estimerTokens(c.apercu)), JSON.stringify(finA.candidats.map((c) => c.tokens)));
+    verif('skill analysis: works while learn2skills is switched off (the switch only silences the gauge)', learn2skillsActif() === false && finA.type === 'fin');
+    verif('skill analysis: real tokens of the 2 runs (input + cache + output) read from the result line and added up, never an amount of money',
+      JSON.stringify(finA.usage) === JSON.stringify({ entree: 20, cache: 210, sortie: 40, total: 270, appels: 2 }) && !/cost|usd|dollar|\$/i.test(JSON.stringify(finA)), JSON.stringify(finA.usage));
+    verif('skill analysis: usage reading is defensive (no usage, garbage, zeros = null; money field ignored; partial sum counts measured runs)',
+      A.lireUsage({}) === null && A.lireUsage({ usage: 'x' }) === null && A.lireUsage({ usage: { input_tokens: 'a', output_tokens: -3 } }) === null && A.lireUsage({ usage: { input_tokens: 0 } }) === null
+      && JSON.stringify(A.lireUsage({ usage: { input_tokens: 3, cache_read_input_tokens: 4, cache_creation_input_tokens: 5, output_tokens: 6 }, total_cost_usd: 9 })) === JSON.stringify({ entree: 3, cache: 9, sortie: 6 })
+      && A.cumulerUsage([null, null]) === null && JSON.stringify(A.cumulerUsage([null, { entree: 1, cache: 2, sortie: 3 }])) === JSON.stringify({ entree: 1, cache: 2, sortie: 3, total: 6, appels: 1 }));
+
+    // refusals before any claude run
+    const avant2 = appelsA().length;
+    const refusA = await Promise.all([analyser([]), analyser(['inconnu-xxxxxx']), analyser([SID, SID2]), analyser([SID2, SID2, SID2, SID2]), analyser('x'), analyser([SID2], { 'Content-Type': 'application/json' }),
+      analyser([SID2], { 'Content-Type': 'application/json', 'X-Relais': '1', Origin: 'https://evil.example' })]);
+    verif('skill analysis: no / unknown / other-project conversations, bad body and non-conforming requests refused without running claude', refusA.map((x) => x.status).join() === '400,400,400,400,400,403,403' && appelsA().length === avant2, refusA.map((x) => x.status).join());
+
+    // fail closed, errors, Stop, one at a time
+    faux({ analyse: JSON.stringify([cand('deployer-le-site')]), verification: 'pas du json du tout' });
+    const e2 = await lignesA(await analyser([SID2]));
+    verif('skill analysis: an unusable verification = an error, nothing offered', e2.at(-1).type === 'erreur' && !e2.some((e) => e.type === 'fin'), JSON.stringify(e2.at(-1)));
+    faux({ analyse: '[]', verification: '[]', erreur: 'analyse' });
+    const e3 = await lignesA(await analyser([SID2]));
+    verif('skill analysis: claude failing = an error line with its message', e3.at(-1).type === 'erreur' && e3.at(-1).message.includes('panne'), JSON.stringify(e3.at(-1)));
+    faux({ analyse: '```json\n[]\n```', verification: '[]' });
+    const e4 = await lignesA(await analyser([SID2]));
+    verif('skill analysis: nothing worth keeping = a result with no candidate (code fence tolerated), verifier not called', e4.at(-1).type === 'fin' && e4.at(-1).candidats.length === 0 && e4.filter((e) => e.etape === 'verification').length === 0);
+    verif('skill analysis: only one run made = usage counts that one run', e4.at(-1).usage?.appels === 1 && e4.at(-1).usage.total === 135, JSON.stringify(e4.at(-1).usage));
+    faux({ analyse: '[]', verification: '[]', sansUsage: true });
+    const e4b = (await lignesA(await analyser([SID2]))).at(-1);
+    verif('skill analysis: a claude that reports no usage = usage null (the page shows nothing), analysis still fine', e4b.type === 'fin' && e4b.usage === null);
+    faux({ analyse: '[]', verification: '[]', lent: 'analyse' });
+    const ctl = new AbortController();
+    const lente = await fetch(base + '/api/analyse-skills/analyser', { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json', 'X-Relais': '1' }, body: JSON.stringify({ ids: [SID2] }) });
+    await lente.body.getReader().read();
+    await new Promise((s) => setTimeout(s, 400));
+    verif('skill analysis: one analysis at a time (409 while one runs)', (await analyser([SID2])).status === 409);
+    ctl.abort();
+    let libreA = false;
+    faux({ analyse: '[]', verification: '[]' });
+    for (let i = 0; i < 60 && !libreA; i++) { await new Promise((s) => setTimeout(s, 150)); const rr = await analyser([SID2]); libreA = rr.status === 200; if (libreA) await rr.text(); }
+    verif('skill analysis: Stop (request closed) stops claude, the next analysis can start', libreA);
+
+    // creation: only from the stored analysis, name and destination only
+    faux({ analyse: JSON.stringify([cand('deployer-le-site'), cand('verifier-le-port', { destination: 'global' })]),
+      verification: JSON.stringify([{ nom: 'deployer-le-site', verdict: 'garder', raison: 'ok' }, { nom: 'verifier-le-port', verdict: 'garder', raison: 'ok' }]) });
+    const fin5 = (await lignesA(await analyser([SID2]))).at(-1);
+    const creer = (corps, h) => (h ? post('/api/analyse-skills/creer', corps, h) : post('/api/analyse-skills/creer', corps));
+    const mauvaisC = await Promise.all([creer({ analyse: 'inconnue', choix: [{ nom: 'deployer-le-site', destination: 'global' }] }), creer({ analyse: fin5.analyse, choix: [] }), creer({ analyse: fin5.analyse }),
+      creer({ analyse: fin5.analyse, choix: [{ nom: 'pas-dans-l-analyse', destination: 'global' }] }), creer({ analyse: fin5.analyse, choix: [{ nom: 'deployer-le-site', destination: 'C:\\Windows' }] }),
+      creer({ analyse: fin5.analyse, choix: [{ nom: '../evasion', destination: 'global' }] }), creer({ analyse: fin5.analyse, choix: [{ nom: 'deployer-le-site', destination: 'global' }] }, { 'Content-Type': 'application/json' }),
+      creer({ analyse: fin5.analyse, choix: [{ nom: 'deployer-le-site', destination: 'global' }] }, { 'Content-Type': 'application/json', 'X-Relais': '1', Origin: 'https://evil.example' })]);
+    verif('skill analysis: unknown analysis = 404; empty, unknown name, bad destination, path-like name, bad headers refused; nothing written',
+      mauvaisC.map((x) => x.status).join() === '404,400,400,400,400,400,403,403' && !fs.existsSync(path.join(CLAUDE, 'skills', 'deployer-le-site')) && !fs.existsSync(path.join(PROJ, '.claude')), mauvaisC.map((x) => x.status).join());
+    const okC = await creer({ analyse: fin5.analyse, choix: [{ nom: 'deployer-le-site', destination: 'projet' }, { nom: 'verifier-le-port', destination: 'global' }] });
+    const jC = await okC.json();
+    const fProjet = path.join(PROJ, '.claude', 'skills', 'deployer-le-site', 'SKILL.md');
+    const fGlobal = path.join(CLAUDE, 'skills', 'verifier-le-port', 'SKILL.md');
+    verif('skill analysis: chosen skills written, one for the project, one for all projects, with name + description header and the validated body',
+      okC.status === 200 && jC.crees.length === 2 && jC.refuses.length === 0 && fs.existsSync(fProjet) && fs.existsSync(fGlobal)
+      && fs.readFileSync(fProjet, 'utf8').startsWith('---\nname: deployer-le-site\ndescription: ') && fs.readFileSync(fProjet, 'utf8').includes('Piège : le port 22') && /^---\nname: verifier-le-port\n/.test(fs.readFileSync(fGlobal, 'utf8')), JSON.stringify(jC).slice(0, 200));
+    verif('skill analysis: the creation answer carries the tokens of each skill written', jC.crees.length === 2 && jC.crees.every((x) => x.tokens?.liste > 0 && x.tokens.complet === K.estimerTokens(fs.readFileSync(x.chemin, 'utf8'))), JSON.stringify(jC.crees.map((x) => x.tokens)));
+    const marque = fs.readFileSync(fProjet, 'utf8');
+    const j2 = await (await creer({ analyse: fin5.analyse, choix: [{ nom: 'deployer-le-site', destination: 'projet' }] })).json();
+    verif('skill analysis: an existing skill is never overwritten (refused with a reason), file untouched', j2.crees.length === 0 && j2.refuses[0]?.code === 'existe' && !!j2.refuses[0].raison && fs.readFileSync(fProjet, 'utf8') === marque);
+    const fin6 = (await lignesA(await analyser([SID2]))).at(-1);
+    verif('skill analysis: a new analysis reports names that now exist, per destination', fin6.candidats.find((c) => c.nom === 'deployer-le-site')?.existe.projet === true && fin6.candidats.find((c) => c.nom === 'verifier-le-port').existe.global === true);
+
+    // estimate before the analysis: read-only, never calls claude, same extraction and limit as the analysis
+    const avE = appelsA().length;
+    const estR = await get(`/api/analyse-skills/estimer?ids=${SID2}`);
+    const est = await estR.json();
+    const exRef = await K.extraire([path.join(dossier2, `${SID2}.jsonl`)], { sortie: path.join(TMP, 'extrait-ref', 'extrait.txt'), budget: A.BUDGET_EXTRAIT });
+    verif('skill estimate: GET with the same extraction and limit as the analysis = conversations, messages, tokens of the extract, 2 calls',
+      estR.status === 200 && est.ok === true && est.conversations === 1 && est.messages === exRef.messages && est.appels === 2 && est.tokens > 0
+      && est.tokens === K.estimerTokens(fs.readFileSync(exRef.fichier, 'utf8')) && est.tronque === exRef.tronque, JSON.stringify(est));
+    verif('skill estimate: no claude call made to compute it', appelsA().length === avE);
+    const instRef = K.inventaire({ cwd: PROJ }).filter((s) => !s.source.startsWith('marketplace:'));
+    verif('skill estimate: the full-analysis total counts the extract twice plus the inventory and instructions (a real run used ~4.7x the extract)',
+      Number.isInteger(est.total) && est.total >= 2 * est.tokens + 7000 && /total: nf\.format\(e\.total/.test(fs.readFileSync(path.join(ici, 'public', 'app.js'), 'utf8')), JSON.stringify(est));
+    verif('skill estimate: cost of the installed skills = sum of estimerTokens("name: description") over the inventory, for the project of the conversation',
+      est.installes?.nb === instRef.length && est.installes.tokens === instRef.reduce((n, s) => n + K.estimerTokens(`${s.nom}: ${s.description}`), 0) && est.installes.tokens > 0, JSON.stringify(est.installes));
+    const sansIds = await (await get('/api/analyse-skills/estimer')).json();
+    const instGlobal = K.inventaire({}).filter((s) => !s.source.startsWith('marketplace:'));
+    verif('skill estimate: without ids = installed skills of all projects only (no project skill counted)', sansIds.ok && sansIds.conversations === 0 && sansIds.tokens === undefined
+      && sansIds.installes.nb === instGlobal.length && sansIds.installes.nb <= est.installes.nb, JSON.stringify(sansIds));
+    const mk = path.join(CLAUDE, 'plugins', 'marketplaces', 'mk-essai', 'skills', 'seulement-connu');
+    fs.mkdirSync(mk, { recursive: true });
+    fs.writeFileSync(path.join(mk, 'SKILL.md'), '---\nname: seulement-connu\ndescription: Connu du marketplace, pas installe\n---\n');
+    const apresMk = await (await get('/api/analyse-skills/estimer')).json();
+    verif('skill estimate: a skill only known from a marketplace (not installed) is not counted', K.inventaire({}).some((s) => s.nom === 'seulement-connu') && apresMk.installes.nb === sansIds.installes.nb && apresMk.installes.tokens === sansIds.installes.tokens);
+    const refusE = await Promise.all([get('/api/analyse-skills/estimer?ids=inconnu-xxxxxx'), get(`/api/analyse-skills/estimer?ids=${SID},${SID2}`), get(`/api/analyse-skills/estimer?ids=${SID2},${SID2}`),
+      get('/api/analyse-skills/estimer?ids=aaaaaa1,aaaaaa2,aaaaaa3,aaaaaa4'), get('/api/analyse-skills/estimer?ids=a%20b%20c%20d'), get(`/api/analyse-skills/estimer?ids=${'x'.repeat(500)}`),
+      brut(`/api/analyse-skills/estimer?ids=${SID2}`, { Host: 'evil.example' }), brut(`/api/analyse-skills/estimer?ids=${SID2}`, { 'Sec-Fetch-Site': 'cross-site' })]);
+    verif('skill estimate: same id checks as the analysis (unknown, other project, duplicate, more than 3, bad format, too long) = 400, foreign Host or other site = 403, nothing run',
+      refusE.map((x) => x.status ?? x).join() === '400,400,400,400,400,400,403,403' && appelsA().length === avE, refusE.map((x) => x.status ?? x).join());
+    const postEstimer = (await fetch(base + '/api/analyse-skills/estimer', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Relais': '1' }, body: '{}' })).status;
+    verif('skill estimate: GET only (a POST is not a route)', postEstimer === 404, String(postEstimer));
+    // display: estimate under the button, installed cost at the top, real usage after, help line for the rejected ones, no money
+    {
+      const app = fs.readFileSync(path.join(ici, 'public', 'app.js'), 'utf8');
+      const { TEXTES } = await import('./public/i18n.js');
+      const cles = ['installes', 'porteeGlobal', 'porteeProjet', 'estimation', 'estimationCoupe', 'estimationEnCours', 'estimationErreur', 'envoi', 'usage', 'rejetesAide'].map((k) => `skillan.${k}`);
+      verif('skill analysis page: estimate (route, zone under the button, privacy sentence), installed cost on top, usage and help line wired in app.js',
+        app.includes('/api/analyse-skills/estimer') && app.includes("id: 'sa-estimation'") && app.includes("id: 'sa-installes'") && app.includes("t('skillan.envoi')") && app.includes("t('skillan.usage'")
+        && app.includes("t('skillan.rejetesAide')") && app.includes('r.usage.total') && app.includes('r.rejetes.map') && app.includes('x.raison'));
+      verif('skill analysis page: new texts exist in French and English, mention /regles, the 2 calls and the masking, and never an amount of money',
+        cles.every((k) => TEXTES.fr[k] && TEXTES.en[k]) && TEXTES.fr['skillan.rejetesAide'].includes('/regles') && TEXTES.en['skillan.rejetesAide'].includes('/regles')
+        && /2 appels/.test(TEXTES.fr['skillan.estimation']) && /2 calls/.test(TEXTES.en['skillan.estimation']) && /masqu/.test(TEXTES.fr['skillan.envoi']) && /masked/.test(TEXTES.en['skillan.envoi'])
+        && !Object.entries(TEXTES.fr).concat(Object.entries(TEXTES.en)).some(([k, v]) => k.startsWith('skillan.') && /[$€]|\bUSD\b|dollar|euro/i.test(v)) && !/total_cost|usd/i.test(app));
+    }
+
+    // core: validation and "never overwrite"
+    const base0 = { nom: 'essai-skill', description: 'Fait une chose utile. À utiliser quand on le demande.', corps: CORPS, destination: 'global' };
+    const mauvais = [{ ...base0, nom: 'Mauvais' }, { ...base0, nom: 'a' }, { ...base0, nom: '../x' }, { ...base0, nom: 'a--b' }, { ...base0, description: 'court' }, { ...base0, corps: 'trop court' }, { ...base0, corps: `---\nname: x\n---\n${CORPS}` },
+      { ...base0, corps: `${CORPS}\npassword = hunter2hunter2` }, { ...base0, corps: `${CORPS}\nécrire à bob@vraie-societe.fr` }, { ...base0, corps: `${CORPS}\nvoir /home/alice/notes` }, { ...base0, destination: 'ailleurs' }];
+    const rm = K.ecrireSkills(mauvais, { cwd: PROJ });
+    verif('core: invalid name, short text, header in body, secret, e-mail, personal path, unknown destination: all refused, nothing written',
+      rm.crees.length === 0 && rm.refuses.map((x) => x.code).join() === 'nom,nom,nom,nom,description,corps,corps,secret,email,chemin,destination' && !fs.existsSync(path.join(CLAUDE, 'skills', 'essai-skill')), rm.refuses.map((x) => x.code).join());
+    verif('core: a project skill needs a real project folder', K.ecrireSkills([{ ...base0, destination: 'projet' }], { cwd: path.join(TMP, 'nulle-part') }).refuses[0]?.code === 'dossier' && K.ecrireSkills([{ ...base0, destination: 'projet' }], {}).refuses[0]?.code === 'dossier');
+    fs.mkdirSync(path.join(CLAUDE, 'skills', 'dossier-vide'), { recursive: true });
+    verif('core: even an empty folder of that name is not touched (refused)', K.ecrireSkills([{ ...base0, nom: 'dossier-vide' }], {}).refuses[0]?.code === 'existe' && fs.readdirSync(path.join(CLAUDE, 'skills', 'dossier-vide')).length === 0);
+    verif('core: a description with ": " or "#" is written as valid quoted YAML, read back by the inventory',
+      (() => { const r = K.ecrireSkills([{ ...base0, nom: 'yaml-piege', description: 'Fait ceci: puis cela # et aussi "ça" pour tester' }], {}); const inv = K.inventaire({}).find((x) => x.nom === 'yaml-piege'); return r.crees.length === 1 && inv?.description === 'Fait ceci: puis cela # et aussi "ça" pour tester'; })());
+    verif('core: more than 12 skills at once refused', K.ecrireSkills(Array.from({ length: 13 }, (_, i) => ({ ...base0, nom: `lot-${i}` })), {}).refuses[0]?.code === 'trop');
+    verif('core: JSON extraction tolerates fences and text around, an object with a list, refuses garbage', A.extraireJSON('Voici :\n```json\n[{"a":1}]\n```')?.length === 1 && A.extraireJSON('{"candidats":[{"a":1}]}')?.length === 1 && A.extraireJSON('rien') === null);
   }
   verif('server: command line has no desktop routes (/api/bureau/* = 404)', (await get('/api/bureau/etat')).status === 404 && (await post('/api/bureau/demarrage', { actif: true })).status === 404);
 } finally {
@@ -1075,6 +1311,25 @@ function texteHtml(html) {
     ...texteHtml(html).filter((s) => !NEUTRES.includes(s)).map((s) => `index.html: ${s.slice(0, 60)}`)];
   verif('i18n: no hard-coded French UI string in app.js / index.html', restes.length === 0, restes.join(' | '));
 
+  // learn2skills in the page: switch in the Settings page for BOTH modes (desktop app and browser), one-time announcement
+  // with OK / Turn off, the new tab wired in the navigation, and every new key in both languages.
+  const nbCartes = (appJs.match(/carteL2S\(\),/g) || []).length;
+  verif('learn2skills (page): switch card in the Settings page of the desktop app AND of the browser mode', nbCartes === 2 && appJs.slice(appJs.indexOf('function afficherParametres'), appJs.indexOf('const d = b.demarrage')).includes('carteL2S()'));
+  verif('learn2skills (page): announcement = dialog with OK and Turn off, remembers "seen" through the server, not over sign-in / consent',
+    appJs.includes("role: 'dialog'") && appJs.includes("t('l2s.modale.ok')") && appJs.includes("t('l2s.modale.desactiver')") && appJs.includes("{ actif: false, vue: true }") && appJs.includes("{ vue: true }")
+    && /function majAnnonceL2S\(\) \{\r?\n[^\n]*consentement[^\n]*#connexion/.test(appJs) && appJs.includes('majAnnonceL2S();'));
+  // The page is a module that no other test runs: a duplicate declaration would leave a blank page.
+  const syntaxe = spawnSync(process.execPath, ['--input-type=module', '--check'], { input: appJs, encoding: 'utf8' });
+  verif('page: app.js parses as a module (no duplicate declaration)', syntaxe.status === 0, String(syntaxe.stderr).slice(0, 200));
+  verif('skill analysis (page): tab in the navigation and the page list, calls the two routes', html.includes('data-page="analyse-skills"') && html.includes('id="page-analyse-skills"')
+    && appJs.includes("'/api/analyse-skills/analyser'") && appJs.includes("'/api/analyse-skills/creer'") && /allerA\(\[[^\]]*'analyse-skills'/.test(appJs));
+  verif('skill analysis (page): warns about the quota use and says what Claude receives', ['skillan.quota', 'skillan.local'].every((k) => appJs.includes(`t('${k}')`)) && /quota/.test(TEXTES.fr['skillan.quota']) && /quota/.test(TEXTES.en['skillan.quota']));
+  const clesCout = ['skillan.coutListe', 'skillan.coutComplet', 'skillan.coutNote', 'skillan.totalPerm'];
+  verif('skill analysis (page): each card shows both token figures, the bottom shows the permanent total of the ticked skills (updated on tick / untick), marked as an estimate with "≈"',
+    ['skillan.coutListe', 'skillan.coutComplet', 'skillan.totalPerm'].every((k) => appJs.includes(`t('${k}'`)) && appJs.includes('c.tokens.liste') && appJs.includes('c.tokens.complet')
+    && appJs.includes('c.coche = ev.currentTarget.checked; majTotal();') && appJs.includes('  majTotal();')
+    && ['fr', 'en'].every((l) => clesCout.every((k) => typeof TEXTES[l][k] === 'string' && !/[–—]/.test(TEXTES[l][k])) && ['skillan.coutListe', 'skillan.coutComplet', 'skillan.totalPerm'].every((k) => TEXTES[l][k].includes('≈ {n}')) && /(estimation|estimate)/i.test(TEXTES[l]['skillan.totalPerm'])));
+
   // The desktop app only embeds the files listed in bureau/package.json: everything the server loads must be there.
   const liste = JSON.parse(fs.readFileSync(path.join(ici, 'bureau', 'package.json'), 'utf8')).build.files[0].filter;
   const vus = new Set();
@@ -1087,6 +1342,18 @@ function texteHtml(html) {
   const servis = ['public/index.html', 'public/app.js', 'public/i18n.js', 'public/style.css', 'public/demo-remotion.mp4'];
   const absents = [...vus, ...servis].filter((f) => !liste.includes(f));
   verif('bureau: every module and page file is embedded in the app (build.files)', absents.length === 0 && vus.has('langue.mjs'), absents.join(', '));
+  // Same for the desktop app's own modules (bureau/): a missing one makes the packaged app hang on an
+  // error box at start-up (seen with maj-mac.mjs, on Windows and on the Mac build).
+  const listeBureau = JSON.parse(fs.readFileSync(path.join(ici, 'bureau', 'package.json'), 'utf8')).build.files[1].filter;
+  const vusB = new Set();
+  const parcourirB = (f) => {
+    if (vusB.has(f)) return;
+    vusB.add(f);
+    for (const m of fs.readFileSync(path.join(ici, 'bureau', f), 'utf8').matchAll(/from '\.\/([\w.-]+\.mjs)'/g)) parcourirB(m[1]);
+  };
+  parcourirB('main.mjs');
+  const absentsB = [...vusB].filter((f) => !listeBureau.includes(f));
+  verif('bureau: every module of the desktop app itself (bureau/*.mjs imported by main.mjs) is embedded', absentsB.length === 0 && vusB.has('maj-mac.mjs'), absentsB.join(', '));
 }
 
 // ---- data repo given from outside (desktop app): validated, read as DATA only, never imported
@@ -1378,7 +1645,8 @@ function texteHtml(html) {
 
   // Wiring: tab ids of the page, desktop-only, not embedded twice.
   const indexHtml = fs.readFileSync(path.join(ici, 'public', 'index.html'), 'utf8');
-  const pages = [...indexHtml.matchAll(/data-page="(\w+)"/g)].map((m) => m[1]);
+  // 'commandes' is not counted: adding a key to the contract needs the statistics server updated first.
+  const pages = [...indexHtml.matchAll(/data-page="(\w+)"/g)].map((m) => m[1]).filter((x) => x !== 'commandes');
   verif('stats: tab keys of the contract = the pages of the sidebar', JSON.stringify([...pages].sort()) === JSON.stringify([...S.ONGLETS].sort()), pages.join());
   const mainJs = fs.readFileSync(path.join(ici, 'bureau', 'main.mjs'), 'utf8');
   const serveurJs = fs.readFileSync(path.join(ici, 'serveur.mjs'), 'utf8');
@@ -1391,6 +1659,65 @@ function texteHtml(html) {
 
   if (avantUrl === undefined) delete process.env.RELAIS_STATS_URL; else process.env.RELAIS_STATS_URL = avantUrl;
   await new Promise((fini) => { faux.close(fini); faux.closeAllConnections(); });
+}
+
+// ---- "Commands" tab (commandes.mjs): every slash command, read from a fake config folder
+{
+  const C = await import('./commandes.mjs');
+  const racine = fs.mkdtempSync(path.join(TMP, 'cmd-'));
+  const cfg = path.join(racine, 'config');
+  const ecrire = (f, texte) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, texte); };
+  const skill = (d, nom, description, extra = '') => ecrire(path.join(d, nom, 'SKILL.md'), `---\nname: ${nom}-nom\ndescription: ${description}\n${extra}---\n# x\n`);
+  // Marketplace plugin: a skill typed by folder name, a hidden skill, commands (one in a sub-folder).
+  const plug = path.join(racine, 'cache', 'outil', '1.2.0');
+  ecrire(path.join(plug, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'outil', version: '1.2.0', description: 'Un outil pour tout faire vite. Deuxième phrase.' }));
+  skill(path.join(plug, 'skills'), 'ecrire-regles', 'Writes rules for the tool. More text here.');
+  skill(path.join(plug, 'skills'), 'cache', 'Hidden one.', 'user-invocable: false\n');
+  ecrire(path.join(plug, 'commands', 'lister.md'), '---\ndescription: List things\nargument-hint: [filtre]\n---\nx');
+  ecrire(path.join(plug, 'commands', 'sous', 'voir.md'), '---\ndescription: See one\n---\nx');
+  const off = path.join(racine, 'cache', 'eteint', '1');
+  skill(path.join(off, 'skills'), 'truc', 'Off plugin skill.');
+  ecrire(path.join(cfg, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {
+    'outil@market': [{ scope: 'user', installPath: plug, version: '1.2.0' }],
+    'eteint@market': [{ scope: 'user', installPath: off, version: '1' }],
+    'ailleurs@market': [{ scope: 'project', projectPath: path.join(racine, 'autre'), installPath: off }],
+    'disparu@market': [{ scope: 'user', installPath: path.join(racine, 'nulle-part') }],
+  } }));
+  ecrire(path.join(cfg, 'settings.json'), JSON.stringify({ enabledPlugins: { 'eteint@market': false } }));
+  // <config>/skills: a copy made by Relais (plugin), your own skill, account skills (two buckets, newest wins).
+  ecrire(path.join(cfg, 'skills', 'relais', '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'relais', version: '2.4.0' }));
+  skill(path.join(cfg, 'skills', 'relais', 'skills'), 'relais', 'Hands a conversation over.');
+  skill(path.join(cfg, 'skills'), 'perso', 'My own skill.');
+  ecrire(path.join(cfg, 'commands', 'raccourci.md'), '---\ndescription: My command\n---\nx');
+  const vieux = path.join(cfg, 'skills', 'synced', 'a_vieux'), neuf = path.join(cfg, 'skills', 'synced', 'b_neuf');
+  ecrire(path.join(vieux, 'manifest.json'), JSON.stringify({ lastUpdated: 1 })); skill(vieux, 'ancien', 'Old.');
+  ecrire(path.join(neuf, 'manifest.json'), JSON.stringify({ lastUpdated: 2 })); skill(neuf, 'pdf', 'PDF files.');
+  // A project with its own skill and command, and a local setting that turns the off plugin back on.
+  const projet = path.join(racine, 'projet');
+  skill(path.join(projet, '.claude', 'skills'), 'video', 'Make a video.');
+  ecrire(path.join(projet, '.claude', 'commands', 'deployer.md'), '---\ndescription: Deploy\n---\nx');
+  ecrire(path.join(projet, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'eteint@market': true } }));
+
+  const r = C.commandes('', cfg);
+  const g = (id) => r.groupes.find((x) => x.id === id);
+  const noms = (id) => (g(id)?.commandes || []).map((c) => c.commande).join(' ');
+  verif('commands: Claude Code built-ins first, with a translated text', r.ok && r.groupes[0].id === 'claude-code' && g('claude-code').commandes.some((c) => c.commande === '/clear' && /conversation/.test(c.resume)));
+  verif('commands: plugin skills typed by folder, hidden skill left out, commands and sub-folder', noms('outil@market') === '/outil:ecrire-regles /outil:lister /outil:sous:voir', noms('outil@market'));
+  const lister = g('outil@market')?.commandes.find((c) => c.commande === '/outil:lister');
+  verif('commands: argument hint and plugin version kept', lister?.argument === '[filtre]' && g('outil@market').version === '1.2.0' && g('outil@market').description === 'Un outil pour tout faire vite.');
+  verif('commands: first sentence as summary, full text as detail', g('outil@market').commandes[0].resume === 'Writes rules for the tool.' && /More text/.test(g('outil@market').commandes[0].detail));
+  verif('commands: disabled plugin listed as such, project-only and missing plugins left out', g('eteint@market')?.actif === false && !g('ailleurs@market') && !g('disparu@market'));
+  verif('commands: Relais copy = plugin @skills-dir', noms('relais@skills-dir') === '/relais:relais' && g('relais@skills-dir').actif === true);
+  verif('commands: your own skills by name: and your commands', noms('perso') === '/perso-nom /raccourci', noms('perso'));
+  verif('commands: account skills from the newest bucket only', noms('compte') === '/anthropic-skills:pdf', noms('compte'));
+  verif('commands: no project group without a project', !g('projet'));
+  const rp = C.commandes(projet, cfg);
+  const gp = (id) => rp.groupes.find((x) => x.id === id);
+  verif('commands: project skills and commands', rp.ok && gp('projet')?.commandes.map((c) => c.commande).join(' ') === '/deployer /video-nom');
+  verif('commands: project settings.local.json turns a plugin back on', gp('eteint@market')?.actif === true);
+  verif('commands: invalid project refused', C.commandes('relatif/dossier', cfg).ok === false && C.commandes(path.join(racine, 'absent'), cfg).ok === false);
+  verif('commands: empty config folder = only the built-ins', JSON.stringify(C.commandes('', path.join(racine, 'vide')).groupes.map((x) => x.id)) === '["claude-code"]');
+  verif('commands: every built-in has a French and an English text', C.INTEGREES.every(([c, , x]) => /^\/[a-z-]+$/.test(c) && x.fr && x.en));
 }
 
 // ---- Node.js probe (gestion.mjs): injected probe, never the real node of this PC
@@ -1447,6 +1774,56 @@ function texteHtml(html) {
   await compte(true); // refresh the cache with the real environment
 }
 
+// ---- npm's Windows launcher (claude.cmd): its real program is started directly, never through cmd.exe
+{
+  const { cibleLanceurNpm } = await import('./gestion.mjs');
+  const npm = path.join(TMP, 'npm-lanceur');
+  const bin = path.join(npm, 'node_modules', '@anthropic-ai', 'claude-code', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'claude.exe'), 'faux');
+  fs.mkdirSync(path.join(npm, 'node_modules', 'outil'), { recursive: true });
+  fs.writeFileSync(path.join(npm, 'node_modules', 'outil', 'cli.js'), '');
+  fs.writeFileSync(path.join(TMP, 'dehors.exe'), 'faux');
+  const lanceur = (nom, ligne) => { const f = path.join(npm, nom); fs.writeFileSync(f, `@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n${ligne}\r\n`); return f; };
+  const exe = cibleLanceurNpm(lanceur('claude.cmd', '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*'));
+  verifWin('npm launcher: recent claude.cmd -> its claude.exe, no shell, no prefix', exe?.fichier === path.join(bin, 'claude.exe') && exe.prefixe.length === 0, JSON.stringify(exe));
+  const js = cibleLanceurNpm(lanceur('outil.cmd', '"%_prog%"  "%dp0%\\node_modules\\outil\\cli.js" %*'));
+  verif('npm launcher: older node + cli.js form -> node.exe with the script as first argument (or null without node.exe on PATH)',
+    js === null || (/node\.exe$/i.test(js.fichier) && js.prefixe[0] === path.join(npm, 'node_modules', 'outil', 'cli.js')), JSON.stringify(js));
+  verif('npm launcher: a target outside its node_modules is refused', cibleLanceurNpm(lanceur('evil.cmd', '"%dp0%\\node_modules\\..\\..\\dehors.exe" %*')) === null);
+  verif('npm launcher: a missing target or a non-npm .cmd is refused', cibleLanceurNpm(lanceur('absent.cmd', '"%dp0%\\node_modules\\x\\absent.exe" %*')) === null
+    && cibleLanceurNpm(lanceur('autre.cmd', 'calc.exe %*')) === null && cibleLanceurNpm(path.join(npm, 'inexistant.cmd')) === null);
+}
+
+// ---- Mac app: updates through the release page only (bureau/maj-mac.mjs), build config (bureau/outils/config-mac.cjs)
+{
+  const { plusRecente, lireReleaseMac, pageAutorisee } = await import('./bureau/maj-mac.mjs');
+  verif('mac: newer version detected (patch, minor, major, v prefix)', plusRecente('1.0.9', '1.0.8') && plusRecente('v1.1.0', '1.0.8') && plusRecente('2.0.0', '1.9.9') && plusRecente('1.0.10', '1.0.9'));
+  verif('mac: same, older, pre-release or garbage = not newer', !plusRecente('1.0.8', '1.0.8') && !plusRecente('1.0.7', '1.0.8') && !plusRecente('1.1.0-beta', '1.0.8') && !plusRecente('', '1.0.8') && !plusRecente(null, '1.0.8'));
+  const rel = (o = {}) => ({ tag_name: 'v1.0.9', draft: false, prerelease: false, body: 'Notes', html_url: 'https://github.com/nathangerardeaux/claude-relais/releases/tag/v1.0.9', assets: [{ name: 'Relais-1.0.9-mac.dmg' }, { name: 'Relais-Setup-1.0.9.exe' }], ...o });
+  const lu = lireReleaseMac(rel(), 'nathangerardeaux', 'claude-relais');
+  verif('mac: release with a .dmg = version, notes and page', lu?.version === '1.0.9' && lu.notes === 'Notes' && lu.page.endsWith('/releases/tag/v1.0.9'), JSON.stringify(lu));
+  verif('mac: no .dmg, draft, pre-release or bad tag = nothing offered',
+    [rel({ assets: [{ name: 'Relais-Setup-1.0.9.exe' }] }), rel({ draft: true }), rel({ prerelease: true }), rel({ tag_name: 'latest' }), null, 'x'].every((r) => lireReleaseMac(r, 'nathangerardeaux', 'claude-relais') === null));
+  verif('mac: page of another repo or site = nothing offered', lireReleaseMac(rel({ html_url: 'https://github.com/autre/claude-relais/releases/tag/v1.0.9' }), 'nathangerardeaux', 'claude-relais') === null
+    && lireReleaseMac(rel({ html_url: 'https://evil.example/nathangerardeaux/claude-relais/releases/' }), 'nathangerardeaux', 'claude-relais') === null);
+  verif('mac: only https://github.com/<owner>/<repo>/releases/ may be opened',
+    pageAutorisee('https://github.com/o/r/releases/latest', 'o', 'r') && !pageAutorisee('http://github.com/o/r/releases/latest', 'o', 'r') && !pageAutorisee('https://user@github.com/o/r/releases/', 'o', 'r')
+    && !pageAutorisee('https://github.com:444/o/r/releases/', 'o', 'r') && !pageAutorisee('https://github.com/o/r/issues', 'o', 'r') && !pageAutorisee('javascript:alert(1)', 'o', 'r') && !pageAutorisee('', 'o', 'r'));
+
+  const { createRequire } = await import('node:module');
+  const cfg = createRequire(import.meta.url)('./bureau/outils/config-mac.cjs');
+  const pkgB = JSON.parse(fs.readFileSync(path.join(ici, 'bureau', 'package.json'), 'utf8'));
+  verif('mac: build config = same embedded files and catalogue as Windows', JSON.stringify(cfg.files) === JSON.stringify(pkgB.build.files) && JSON.stringify(cfg.extraResources) === JSON.stringify(pkgB.build.extraResources));
+  verif('mac: no electronDist (universal app needs both Electrons), no Windows section', !('electronDist' in cfg) && !('win' in cfg) && !('nsis' in cfg) && !('publish' in cfg));
+  verif('mac: universal dmg, ad-hoc signature, hardened runtime off', JSON.stringify(cfg.mac.target) === '[{"target":"dmg","arch":["universal"]}]' && cfg.mac.identity === '-' && cfg.mac.hardenedRuntime === false);
+  verif('mac: the app checks the repo it is published to', cfg.extraMetadata.relaisMaj.owner === pkgB.build.publish[0].owner && cfg.extraMetadata.relaisMaj.repo === pkgB.build.publish[0].repo && cfg.extraMetadata.main === 'bureau/main.mjs');
+  const icone = fs.readFileSync(path.join(ici, 'bureau', cfg.mac.icon));
+  verif('mac: icon is a 1024 px PNG (electron-builder makes the .icns from it)', icone.readUInt32BE(16) === 1024 && icone.readUInt32BE(20) === 1024);
+  const appJs = fs.readFileSync(path.join(ici, 'public', 'app.js'), 'utf8');
+  verif('mac: Settings page shows the "open the download page" button when maj.manuel', /m\.manuel/.test(appJs) && /param\.ouvrirPage/.test(appJs) && /param\.macManuel/.test(appJs));
+}
+
 fs.rmSync(TMP, { recursive: true, force: true });
-console.log(`\n${ok} passed, ${ko} failed (temporary folder deleted)`);
+console.log(`\n${ok} passed, ${ko} failed (temporary folder deleted)${ignores ? `, ${ignores} ignorés (propres à Windows)` : ''}`);
 process.exit(ko ? 1 : 0);

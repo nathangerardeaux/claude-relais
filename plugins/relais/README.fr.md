@@ -185,6 +185,25 @@ relevé coûte -62 % avec un sous-agent Haiku à qualité égale, les petites t�
 faites directement, et Haiku perd la moitié de la qualité en réflexion et en rédaction. Détail dans
 [docs/routage.md](../../docs/routage.md).
 
+**learn2skills** (un skill livré avec le plugin, activé par défaut) : quand la jauge propose un relais, elle
+ajoute UNE phrase de plus, une seule fois par session et dans le même message : décortiquer la conversation pour
+en tirer des skills. Tapez `/relais:learn2skills` (le nom est le même avec l'installation par le marketplace et
+avec la copie `relais@skills-dir`, le plugin s'appelle `relais` dans les deux cas) ou dites simplement à Claude
+de le faire. Le skill lance `skills/learn2skills/scripts/learn2skills.mjs` : `extraire` écrit un extrait compact
+de la conversation (vos messages, les textes de Claude, noms et commandes des outils, erreurs ; pas de résultats
+d'outils ; secrets, e-mails et dossier personnel masqués) dans un fichier temporaire, `inventaire` liste les
+skills que vous avez déjà (utilisateur, projet, plugins, marketplaces). Deux sous-agents indépendants (`sonnet`)
+proposent puis vérifient des candidats, vous choisissez lesquels créer et, pour chacun, où :
+`<CLAUDE_CONFIG_DIR ou ~/.claude>/skills/<nom>/SKILL.md` (tous les projets) ou
+`<projet>/.claude/skills/<nom>/SKILL.md` (ce projet). `ecrire` valide le nom, refuse secrets, e-mails et chemins
+personnels, et **n'écrase jamais** un skill existant. Les nouveaux skills se chargent dans les sessions ouvertes
+ensuite.
+
+Pour désactiver la suggestion : tableau de bord, Paramètres, carte **learn2skills** (elle écrit
+`<CLAUDE_CONFIG_DIR ou ~/.claude>/relais/learn2skills.json`, `{"actif": false}` ; absent ou illisible = activé).
+Le skill reste utilisable à la main, tout comme l'onglet **Analyse de skills** du tableau, qui fait le même travail
+depuis l'appli. Tests : `node scripts/tester-learn2skills.mjs` (lancé aussi par `tester.mjs`).
+
 Mesurez vos propres chiffres avec le simulateur : [section 8](#8-mesurer-vos-propres-économies).
 
 ---

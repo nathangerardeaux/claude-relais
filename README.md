@@ -30,18 +30,22 @@ Pick **one** of the two ways. Both install the same plugins; the app adds a dash
 |---|---|
 | [Claude Code](https://docs.claude.com/en/docs/claude-code), recent version, signed in (tested with 2.1.291) | everything |
 | **Node.js 18 or newer** on the PATH (`node --version`) | the plugins: their hooks are small Node scripts |
-| Windows 10/11 x64 | the Relais app, and the guided setup of the `images` plugin |
+| Windows 10/11 x64, or macOS 12 or newer (Intel or Apple Silicon) | the Relais app |
+| Windows 10/11 x64 | the guided setup of the `images` plugin |
 | NVIDIA graphics card (6 GB VRAM advised), about 15 GB free | the free engine of `images` only (otherwise: Codex with a paid ChatGPT Plus or Pro plan) |
 
-The plugins `relais` and `avocat` also contain macOS and Linux code paths, but they have only been
-tested on Windows so far. Feedback welcome.
+The plugins `relais` and `avocat` also contain macOS and Linux code paths, but their hooks have only
+been tested by hand on Windows so far. The Mac app is built and tested automatically on macOS (GitHub
+Actions), but not yet by hand on a real Mac. Feedback welcome.
 
 > [!WARNING]
 > **Without Node.js 18+, the plugins install fine but do nothing**, with no error message: their hooks
 > are Node scripts. Check with `node --version` in a terminal; if it is missing or older, install the
 > LTS version from [nodejs.org](https://nodejs.org), then reopen your terminal and Claude Code.
 
-### A. The Relais app (Windows): dashboard + one-click plugins
+### A. The Relais app (Windows or Mac): dashboard + one-click plugins
+
+**On Windows**
 
 1. Download **`Relais-Setup-<version>.exe`** from the [latest release](https://github.com/nathangerardeaux/claude-relais/releases/latest).
 2. Run it. The app is not code-signed yet, so Windows SmartScreen may warn you: click
@@ -49,13 +53,30 @@ tested on Windows so far. Feedback welcome.
    shortcut, a desktop shortcut and starting with Windows (unticked by default).
 3. Open **Relais**. If Claude Code is not signed in on this PC, the app tells you to run
    `claude auth login` first.
-4. In the **Skills** tab, click **Install** on `relais` (and on `avocat` or `images` if you want them).
+4. In the **Skills** tab, click **Install** on `relais` (and on `avocat`, `images` or `apprendre` if you want them).
 5. **Close and reopen Claude Code** (every open window or terminal session). Plugins only act in
    sessions opened after they were installed. For avocat, then type `/avocat on`; for images, type
-   `/images:configurer`.
+   `/images:configurer`; for apprendre, type `/apprendre <video address or file>`.
 
-The app checks GitHub for updates (10 s after start, then every 6 hours) and **asks** before
-downloading or installing anything.
+On Windows, the app checks GitHub for updates (10 s after start, then every 6 hours) and **asks**
+before downloading or installing anything.
+
+**On Mac** (macOS 12 or newer)
+
+1. Download **`Relais-<version>-mac.dmg`** from the [latest release](https://github.com/nathangerardeaux/claude-relais/releases/latest)
+   (one universal file: Intel and Apple Silicon), open it and drag **Relais** into Applications.
+2. The app is not signed by Apple (no paid developer account), so macOS blocks the first launch. Up to
+   macOS 14, right-click the app, then **Open**. **On macOS 15 and later that is no longer enough**: try to
+   open the app once, then go to **System Settings > Privacy & Security**, scroll down and click
+   **Open Anyway**. Or, in the Terminal: `xattr -cr /Applications/Relais.app`, then open it again.
+3. Claude Code (`claude`) and Node.js 18+ must be installed (the app reads your shell's PATH to find
+   them). If Claude Code is not signed in, run `claude auth login` first.
+4. Then do steps 4 and 5 above (the **Skills** tab, then close and reopen Claude Code).
+5. **No automatic update on Mac**: the app checks the latest release and, if a newer one exists, tells you
+   and opens the release page. Download the new `.dmg` there and replace the app.
+
+*The Mac build is built and tested automatically on macOS (GitHub Actions CI), but not yet tested by hand
+on a real Mac: feedback welcome.*
 
 ### B. Plugins only (in Claude Code, any OS)
 
@@ -66,8 +87,8 @@ In Claude Code:
 /plugin install relais@claude-relais
 ```
 
-Optional extras from the same marketplace: `/plugin install avocat@claude-relais` and
-`/plugin install images@claude-relais`. Then **close and reopen Claude Code** (plugins only act in
+Optional extras from the same marketplace: `/plugin install avocat@claude-relais`,
+`/plugin install images@claude-relais` and `/plugin install apprendre@claude-relais`. Then **close and reopen Claude Code** (plugins only act in
 sessions opened after the install) and check with `claude plugin list`.
 
 The same commands work from a terminal: `claude plugin marketplace add nathangerardeaux/claude-relais`,
@@ -83,7 +104,7 @@ considers "network-shaped". Use the app, or clone the repo and run
 
 **Uninstall:** `/plugin uninstall relais@claude-relais` (marketplace install), or delete
 `~/.claude/skills/relais/` (app install). The **Manage skills** tab can also turn a plugin off. The app
-itself uninstalls from Windows settings.
+itself uninstalls from Windows settings (on Mac, drag Relais to the Trash).
 Your relays stay in `~/.claude/relais/`.
 
 ---
@@ -96,9 +117,11 @@ Your relays stay in `~/.claude/relais/`.
 | **Rules registry** (in relais) | Claude records the pitfalls and rules it learns (per project or global). They are reloaded at the start of every session, so the same mistake is not paid for twice. `/regles` opens a conversation to review them. |
 | **Delegation note** (in relais) | Reminds Claude once per session to give long, self-contained tasks to a cheaper subagent (Sonnet or Haiku) that returns a short result. |
 | **Model per task** (opt-in, off by default) | Turned on in the dashboard settings: the delegation note becomes a measured rule (Haiku for large inventories, Sonnet for large code work, small tasks done directly, never Haiku for judgement or writing), plus the project's profile over the last 30 days. Measurements: [docs/routage.md](docs/routage.md) (in French). |
-| **Relais app** (Windows) | A dashboard of your real token usage, conversation by conversation, and one-click management of plugins and skills. |
+| **learn2skills** (in relais, on by default) | When a session gets long, the gauge adds ONE more suggestion to the relay suggestion: dig through the conversation to pull out skills. `/relais:learn2skills` (or just say yes) extracts a compact version of the conversation, lists the skills you already have, has two independent subagents propose then check candidates, and lets you pick each skill and where it goes (`~/.claude/skills`, or `.claude/skills` of the project). It never overwrites a skill. Turn the suggestion off in the dashboard settings; the skill stays usable by hand. |
+| **Relais app** (Windows, Mac) | A dashboard of your real token usage, conversation by conversation, and one-click management of plugins and skills. |
 | **avocat** plugin | A "devil's advocate" switch: while on, an independent read-only agent tries to refute every answer before Claude concludes. |
 | **images** plugin | Image generation from Claude Code: free with a local Stable Diffusion (NVIDIA GPU), or Codex with a paid ChatGPT plan. Claude writes the prompt, looks at the result and retries. |
+| **apprendre** plugin | Learn a command-line or code know-how from a video: Claude fetches the subtitles and key frames of a YouTube video (or a local file), writes a skill from it, then practises in a sandbox folder and fixes the skill after every failure. Uses yt-dlp and ffmpeg (nothing installed without your yes). |
 
 *"Relais" is French for "relay", as in a relay race: one session hands the baton to the next.*
 
@@ -175,7 +198,7 @@ Full details (relay format, resume rules, rules registry, all settings):
 
 ## The Relais app
 
-A local dashboard (Windows app, or `node tableau/serveur.mjs` / `lancer-tableau.cmd` in a browser,
+A local dashboard (Windows or Mac app, or `node tableau/serveur.mjs` / `lancer-tableau.cmd` in a browser,
 any OS with Node) that reads your Claude Code logs **without ever changing them**.
 
 | Tab | What you see and do |
@@ -183,10 +206,12 @@ any OS with Node) that reads your Claude Code logs **without ever changing them*
 | **Overview** | Tokens today / 7 days / 30 days, per day and per project, where they go (re-read, written, generated), your heaviest conversations, and tips computed from your own numbers. |
 | **Conversations** | Search and open any conversation: context curve with the 150k / 250k thresholds, tokens added by each tool, subagents, models, and a message-by-message table. Click a message to see every model call it caused. Figures are in tokens, not money. |
 | **Skills** | Install or update this repo's plugins in one click, plus a few hand-picked external skills (Remotion with a video demo, design and CLI skills) installed only after you confirm. |
+| **Commands** | Every "/" command you can type: Claude Code's own, each installed plugin's, your skills', your claude.ai account's and the chosen project's, with what each one does, a search box and a Copy button. Read-only. |
 | **Manage skills** | Every installed plugin with its permanent context cost. Turn each one on or off everywhere or **only in one project**, and launch Claude with a chosen profile. |
 | **Memory** | The rules registry: filter, add, edit, turn off, delete. See which instruction files Claude Code really loaded. A "rules" chat (no tools, no file access) proposes changes as cards you apply with one click. |
+| **Skill analysis** | Pick a past conversation (or up to three of the same project) and let Relais pull skills out of it: a first Claude run proposes candidates, a second, independent one checks them (value, duplicates, sensitive data). No tools are given to either, and the analysis uses quota from your Claude plan. You tick the skills, choose where each goes and create them; nothing is ever overwritten. Works even when the learn2skills suggestion is off. Before you start, the tab shows an estimate (conversations, tokens of the extract sent, 2 calls) and what your installed skills already cost in every session; afterwards, the tokens really used. See [what Claude receives](#privacy-and-network). |
 | **Devil's advocate** | The avocat on/off switch. |
-| **Settings** (app) | Start with Windows, version, updates. |
+| **Settings** | The learn2skills switch (app and browser), plus, in the app, start with Windows, version, updates. A dialog announces learn2skills once. |
 
 It opens only when Claude Code is signed in on the machine (`claude auth status`), and shows the
 account name and plan. French or English, following the system language.
@@ -201,8 +226,19 @@ account name and plan. French or English, following the system language.
 | avocat (the checking agent) | it may use web search, like any Claude agent | your files, read-only | nothing |
 | Dashboard / app | listens on **127.0.0.1 only**; outgoing only for app updates (GitHub), buttons you click (installs, one design file) and, only if you opted in, the anonymous statistics below | your logs, read-only; **never a login token** | a local index (`tableau/.cache/`, with short message excerpts), the registry, settings |
 | "Rules" chat | sends the registry to Claude through `claude -p`, no tools | the registry | only the cards you apply |
+| Skill analysis (app tab) | sends Claude an extract of the text of the conversations you picked, through `claude -p` (2 calls, no tools) | the chosen conversations, read-only | only the skills you tick, never overwriting one |
 | images | downloads at setup (GitHub, Hugging Face, pip); Stable Diffusion runs on 127.0.0.1; **the Codex engine sends your prompt to OpenAI** | | images in your project |
+| apprendre | yt-dlp downloads the video's subtitles and a 480p copy from YouTube (no cookie, no account); a local file stays local | the video and its subtitles | a working folder (`~/entrainement/<name>` by default) and the skill it writes |
 
+- **Skill analysis and learn2skills: what Claude receives.** The analysis (the app's **Skill analysis** tab,
+  through `claude -p`, the same way Claude Code itself talks to Claude) sends Claude an **extract of the text
+  of the conversations you picked**: your messages, its answers, the commands it ran and the errors; large
+  tool results are left out. Secrets (keys, tokens, passwords), e-mail addresses and personal paths are
+  masked by an automatic detection, **which can miss some**: re-read every skill before creating it, and
+  skip a conversation that holds anything sensitive. It uses your plan's quota (2 calls: one to propose,
+  one to check). Before you start, the tab shows an estimate of what will be sent; afterwards, the tokens
+  really used. `/relais:learn2skills` does the same job inside your Claude Code session, with its own
+  subagents. No skill is ever written without your tick, and never over an existing one.
 - **Anonymous usage statistics (desktop app only, off until you say yes).** The first time the app opens,
   it asks once. If you accept, it sends a small daily summary to `api.nybo.fr`: time with the window in
   the foreground, how many times each tab was opened, whether the relais / avocat / images plugins are
@@ -264,11 +300,12 @@ more but hands over more often.
 Each suite runs in a temporary folder, never in your real `~/.claude`:
 
 ```
-node plugins/relais/scripts/tester.mjs                 # 165 tests
+node plugins/relais/scripts/tester.mjs                 # 238 tests
 node plugins/avocat/scripts/tester.mjs                 # 17 tests
 node plugins/images/scripts/tester.mjs                 # 74 tests
 node plugins/images/scripts/tester-installation.mjs    # 106 tests
-node tableau/tester.mjs                                # 190 tests
+node plugins/apprendre/scripts/tester.mjs              # 99 tests
+node tableau/tester.mjs                                # 431 tests
 ```
 
 The videos are made with Remotion: source in [video/](video/).

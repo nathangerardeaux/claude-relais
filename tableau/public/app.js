@@ -195,6 +195,7 @@ const etat = {
   conversations: [], ouverts: JSON.parse(localStorage.getItem('relais-onglets') || '[]'), actif: localStorage.getItem('relais-actif') || null,
   relais: { installe: false }, details: new Map(), page: localStorage.getItem('relais-page') || 'vue', avocat: { actif: false, installe: false },
   routage: { actif: false, depuis: '' },
+  learn2skills: { actif: true, depuis: '', vue: true }, // vue: true until the server says the announcement was not seen yet
 };
 function allerA(page) {
   etat.page = page; localStorage.setItem('relais-page', page);
@@ -203,9 +204,11 @@ function allerA(page) {
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('actif', p.id === `page-${page}`));
   if (page === 'vue') afficherVue();
   if (page === 'skills') afficherSkills();
+  if (page === 'commandes') afficherCommandes();
   if (page === 'gestion') afficherGestion();
   if (page === 'memoire') afficherMemoire();
   if (page === 'avocat') afficherAvocat();
+  if (page === 'analyse-skills') afficherAnalyseSkills();
   if (page === 'parametres') afficherParametres();
   if (page === 'conversations') { afficherListe(); afficherOnglets(); afficherDetail(); }
 }
@@ -1013,6 +1016,56 @@ function choixProjet(projets, { partout = false, onchange } = {}) {
   return { el: h('span', { class: 'choix-projet' }, liste, saisie), valeur: () => (liste.value === AUTRE ? saisie.value.trim() : liste.value) };
 }
 
+// ------------------------------------------------------------------ every slash command
+// Read-only list (tableau/commandes.mjs): Claude Code's own commands, plugins, your skills, the project's.
+async function afficherCommandes() {
+  const page = $('#page-commandes');
+  const projets = await api('/api/gestion/projets').catch(() => []);
+  const ou = choixProjet(projets, { partout: true, onchange: () => charger() });
+  const recherche = h('input', { type: 'search', placeholder: t('cmd.recherche'), 'aria-label': t('cmd.recherche'), autocomplete: 'off', oninput: () => dessiner() });
+  const inactifs = h('input', { type: 'checkbox', onchange: () => dessiner() });
+  const compteur = h('p', { class: 'muet' });
+  const zone = h('div', { class: 'commandes' });
+  let donnees = null;
+  remplacer(page,
+    h('div', { class: 'entete' }, h('div', {}, h('h1', {}, t('cmd.titre')), h('p', {}, t('cmd.intro')))),
+    h('div', { class: 'filtres-commandes' }, recherche, ou.el, h('label', { class: 'muet petit' }, inactifs, ' ', t('cmd.voirInactifs'))),
+    compteur, zone);
+  async function charger() {
+    zone.replaceChildren(h('p', { class: 'muet' }, t('cmd.lecture')));
+    try { donnees = await api(`/api/commandes?projet=${encodeURIComponent(ou.valeur())}`); } catch (e) { donnees = null; zone.replaceChildren(h('p', { class: 'attention' }, e.message)); return; }
+    dessiner();
+  }
+  function dessiner() {
+    if (!donnees) return;
+    const q = recherche.value.trim().toLowerCase();
+    const garde = (c) => !q || `${c.commande} ${c.argument} ${c.detail || c.resume}`.toLowerCase().includes(q);
+    const groupes = donnees.groupes.filter((g) => g.actif || inactifs.checked)
+      .map((g) => ({ ...g, commandes: g.commandes.filter(garde) })).filter((g) => g.commandes.length);
+    const n = groupes.reduce((s, g) => s + g.commandes.length, 0);
+    compteur.textContent = t('cmd.total', { n, g: groupes.length });
+    remplacer(zone,
+      groupes.length ? groupes.map((g) => h('section', { class: `groupe-commandes${g.actif ? '' : ' inactif'}` },
+        h('h2', {}, g.type === 'integre' ? t('cmd.typeInt') : g.nom, ' ',
+          g.type === 'plugin' ? h('span', { class: 'puce' }, t('cmd.typePlugin')) : null, ' ',
+          /^\d+\./.test(g.version || '') ? h('span', { class: 'muet petit' }, `v${g.version}`) : null, ' ', // not a commit hash
+          g.source === 'skills-dir' ? h('span', { class: 'puce relais' }, t('cmd.parRelais')) : g.source && g.type === 'plugin' ? h('span', { class: 'muet petit' }, `@${g.source}`) : null, ' ',
+          g.actif ? null : h('span', { class: 'puce', title: t('cmd.desactiveAide') }, t('cmd.desactive'))),
+        g.description ? h('p', { class: 'muet' }, g.description) : null,
+        g.type === 'projet' && g.source ? h('p', { class: 'muet petit chemin' }, g.source) : null,
+        h('ul', { class: 'liste-commandes' }, g.commandes.map((c) => h('li', {},
+          h('div', { class: 'ligne-commande' },
+            h('code', {}, c.commande), c.argument ? h('span', { class: 'muet petit' }, ` ${c.argument}`) : null,
+            c.genre === 'skill' || c.genre === 'commande' ? h('span', { class: 'puce' }, t(c.genre === 'skill' ? 'cmd.skill' : 'cmd.commande')) : null,
+            h('button', { class: 'bouton petit', onclick: () => navigator.clipboard.writeText(c.commande).then(() => toast(t('commun.commandeCopiee'))) }, t('commun.copier'))),
+          h('div', { class: 'texte-2' }, c.resume || t('cmd.sansDescription')),
+          c.detail && c.detail !== c.resume ? h('details', {}, h('summary', { class: 'muet petit' }, t('cmd.plus')), h('div', { class: 'texte-2' }, c.detail)) : null)))))
+        : h('p', { class: 'muet' }, t('cmd.aucune', { q: recherche.value.trim() })),
+      h('p', { class: 'aide' }, t('cmd.aide', { date: new Date(donnees.releve).toLocaleDateString(LOC) })));
+  }
+  charger();
+}
+
 // ------------------------------------------------------------------ skill management
 const jetons = (n) => (n == null ? '?' : `~${nf.format(n)}`);
 async function afficherGestion() {
@@ -1546,7 +1599,11 @@ function blocMaj(m) {
     case 'disponible': return [
       h('p', { class: 'maj-titre' }, t('param.disponible', { version: m.version })),
       m.notes ? h('div', { class: 'notes-version' }, m.notes) : h('p', { class: 'muet' }, t('param.pasDeNotes')),
-      h('div', { class: 'actions' }, bouton(t('param.telecharger'), '/api/bureau/maj/telecharger', true)),
+      // macOS (m.manuel): no self-update, the same route opens the release page in the browser.
+      m.manuel ? h('p', { class: 'muet' }, t('param.macManuel')) : null,
+      h('div', { class: 'actions' }, m.manuel
+        ? h('button', { class: 'bouton principal', onclick: () => actionBureau('/api/bureau/maj/telecharger') }, t('param.ouvrirPage'))
+        : bouton(t('param.telecharger'), '/api/bureau/maj/telecharger', true)),
       quand];
     case 'telechargement': return [
       h('p', {}, t('param.telechargement', { version: m.version })),
@@ -1655,7 +1712,7 @@ function afficherParametres() {
   const page = $('#page-parametres');
   const histo = h('div', { class: 'carte bloc', id: 'carte-histo' });
   if (!b) {
-    page.replaceChildren(h('div', { class: 'entete' }, h('div', {}, h('h1', {}, t('nav.parametres')))), carteRoutage(), histo, h('p', { class: 'muet' }, t('param.horsBureau')));
+    page.replaceChildren(h('div', { class: 'entete' }, h('div', {}, h('h1', {}, t('nav.parametres')))), carteL2S(), carteRoutage(), histo, h('p', { class: 'muet' }, t('param.horsBureau')));
     chargerHistorique(); chargerProfils();
     return;
   }
@@ -1669,6 +1726,7 @@ function afficherParametres() {
         h('div', { class: 'muet' }, !d.disponible ? t('param.demarrageIndispo')
           : d.actif ? t('param.demarrageOn') : t('param.demarrageOff'))))),
     carteStats(b),
+    carteL2S(),
     carteRoutage(),
     histo,
     h('div', { class: 'grille-2' },
@@ -1750,6 +1808,224 @@ async function chargerHistorique() {
 const bureauPret = chargerBureau(); // awaited before restoring the last page shown
 setInterval(() => { if (bureau) chargerBureau(); }, 2000);
 
+// ------------------------------------------------------------------ learn2skills
+// The switch (Settings, desktop app AND browser: the server keeps it in learn2skills.json), the announcement
+// shown once, and the "Skill analysis" tab (analysis by two claude -p runs without tools, see skills-analyse.mjs).
+const COMMANDE_L2S = '/relais:learn2skills';
+function carteL2S() {
+  const r = etat.learn2skills;
+  const coche = h('input', { type: 'checkbox', id: 'coche-l2s', checked: r.actif, onchange: async (ev) => {
+    const voulu = ev.currentTarget.checked;
+    try { etat.learn2skills = await api('/api/learn2skills', { actif: voulu }); toast(t(etat.learn2skills.actif ? 'l2s.active' : 'l2s.desactive')); }
+    catch (e) { toast(e.message, true); }
+    $('#carte-l2s')?.replaceWith(carteL2S());
+  } });
+  return h('div', { class: 'carte bloc', id: 'carte-l2s' },
+    h('h2', {}, t('l2s.titre')),
+    h('p', { class: 'aide' }, t('l2s.intro')),
+    h('label', { class: 'interrupteur', for: 'coche-l2s' }, coche, h('span', { class: 'glissiere', 'aria-hidden': 'true' }),
+      h('div', {}, h('div', { class: 'etat' }, t(r.actif ? 'l2s.etatOn' : 'l2s.etatOff')),
+        h('div', { class: 'muet' }, !r.actif ? t('l2s.cocher') : r.depuis ? t('l2s.depuis', { date: date(r.depuis) }) : t('l2s.parDefaut')))),
+    !etat.relais.installe ? h('div', { class: 'avertissement' }, t('l2s.pasInstalle')) : null,
+    h('p', { class: 'muet petit' }, t('l2s.commande', { commande: COMMANDE_L2S })),
+    h('p', { class: 'muet petit' }, t('l2s.note')));
+}
+// One-time announcement (the server remembers it was seen, so it is the same in the app and in the browser).
+// Not over the sign-in screen, the statistics consent or an installation without the relais plugin.
+let annonceL2S = null;
+function majAnnonceL2S() {
+  if (annonceL2S || etat.learn2skills.vue !== false || !etat.relais.installe || consentement || !$('#connexion').hidden) return;
+  const precedent = document.activeElement;
+  const repondre = async (desactiver) => {
+    clore();
+    try { etat.learn2skills = await api('/api/learn2skills', desactiver ? { actif: false, vue: true } : { vue: true }); if (desactiver) toast(t('l2s.desactive')); }
+    catch (e) { etat.learn2skills = { ...etat.learn2skills, vue: true }; toast(e.message, true); }
+    if (etat.page === 'parametres') afficherParametres();
+  };
+  const ok = h('button', { type: 'button', class: 'bouton principal', onclick: () => repondre(false) }, t('l2s.modale.ok'));
+  const non = h('button', { type: 'button', class: 'bouton', onclick: () => repondre(true) }, t('l2s.modale.desactiver'));
+  const fenetre = h('div', { class: 'modale etroite', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'l2s-titre' },
+    h('h2', { id: 'l2s-titre' }, t('l2s.modale.titre')),
+    h('p', {}, t('l2s.modale.texte1')), h('p', {}, t('l2s.modale.texte2')), h('p', { class: 'muet' }, t('l2s.modale.texte3')),
+    h('div', { class: 'actions' }, ok, non));
+  const fond = h('div', { class: 'modale-fond', id: 'annonce-l2s' }, fenetre);
+  function touche(ev) {
+    if (ev.key === 'Escape') { ev.preventDefault(); repondre(false); return; }
+    if (ev.key !== 'Tab') return;
+    ev.preventDefault();
+    (document.activeElement === ok ? non : ok).focus();
+  }
+  function clore() { document.removeEventListener('keydown', touche, true); fond.remove(); annonceL2S = null; precedent?.focus?.(); }
+  annonceL2S = fond;
+  document.addEventListener('keydown', touche, true);
+  document.body.append(fond);
+  ok.focus();
+}
+
+// "Skill analysis" tab.
+const sa = { choix: [], filtre: '', enCours: false, etape: '', res: null, erreur: '', ctl: null, creation: null, projet: '', estim: null, estimErreur: false, estimPour: null };
+const dossierDe = (c) => String(c.cwd || '').replace(/\\/g, '/').toLowerCase();
+// Estimate shown before the analysis (read-only route: nothing is sent to Claude to compute it) and the cost of the installed skills.
+let saJeton = 0; let saMinuteur = null;
+function demanderEstimation() {
+  const cle = sa.choix.join(',');
+  sa.estimPour = cle;
+  clearTimeout(saMinuteur);
+  const jeton = ++saJeton;
+  saMinuteur = setTimeout(async () => {
+    try { const r = await api(`/api/analyse-skills/estimer${cle ? `?ids=${encodeURIComponent(cle)}` : ''}`); if (jeton !== saJeton) return; sa.estim = { ...r, cle }; sa.estimErreur = false; }
+    catch { if (jeton !== saJeton) return; sa.estim = null; sa.estimErreur = !!cle; }
+    majZonesEstimation();
+  }, 250);
+}
+function majZonesEstimation() {
+  const e = sa.estim;
+  const installes = $('#sa-installes');
+  if (installes) installes.textContent = e?.installes ? t('skillan.installes', { tok: nf.format(e.installes.tokens), n: e.installes.nb, portee: t(e.conversations ? 'skillan.porteeProjet' : 'skillan.porteeGlobal') }) : '';
+  const zone = $('#sa-estimation');
+  if (!zone) return;
+  if (!sa.choix.length) { zone.replaceChildren(); return; }
+  const aJour = e && e.cle === sa.choix.join(',') && e.tokens !== undefined;
+  remplacer(zone,
+    h('p', { class: 'muet petit' }, sa.estimErreur ? t('skillan.estimationErreur') : aJour
+      ? [t('skillan.estimation', { n: e.conversations, tok: nf.format(e.tokens), total: nf.format(e.total ?? e.tokens * 2) }), e.tronque ? ` ${t('skillan.estimationCoupe')}` : ''].join('') : t('skillan.estimationEnCours')),
+    h('p', { class: 'muet petit' }, t('skillan.envoi')));
+}
+function afficherAnalyseSkills() {
+  const page = $('#page-analyse-skills');
+  const entete = h('div', { class: 'entete' }, h('div', {}, h('h1', {}, t('skillan.titre')), h('p', {}, t('skillan.intro'))));
+  if (sa.res) return afficherResultatSkills(page, entete);
+  const choisies = () => etat.conversations.filter((c) => sa.choix.includes(c.id));
+  const zoneListe = h('div', { class: 'table-defil' });
+  const barre = h('div', { class: 'actions' });
+  const dessinerBarre = () => {
+    remplacer(barre,
+      h('span', { class: 'muet' }, t('skillan.selection', { n: sa.choix.length })),
+      sa.enCours ? h('button', { type: 'button', class: 'bouton', onclick: () => sa.ctl?.abort() }, t('skillan.arreter'))
+        : h('button', { type: 'button', class: 'bouton principal', disabled: !sa.choix.length, onclick: lancerAnalyseSkills }, t('skillan.analyser')),
+      sa.enCours ? h('span', { role: 'status' }, t(`skillan.etape.${sa.etape}`)) : null,
+      sa.erreur ? h('span', { class: 'attention', role: 'alert' }, sa.erreur) : null);
+  };
+  const dessinerListe = () => {
+    sa.choix = sa.choix.filter((id) => etat.conversations.some((c) => c.id === id));
+    const premiere = choisies()[0];
+    const f = sa.filtre.trim().toLowerCase();
+    const liste = etat.conversations.filter((c) => !f || `${c.titre} ${c.projet}`.toLowerCase().includes(f)).slice(0, 60);
+    if (!liste.length) { remplacer(zoneListe, h('p', { class: 'muet' }, t('skillan.aucune'))); return; }
+    remplacer(zoneListe, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, t('skillan.colChoix')), h('th', {}, t('skillan.colTitre')), h('th', {}, t('skillan.colDate')), h('th', { class: 'num' }, t('skillan.colTaille')))),
+      h('tbody', {}, liste.map((c) => {
+        const choisie = sa.choix.includes(c.id);
+        const autre = !choisie && premiere && dossierDe(premiere) !== dossierDe(c);
+        const plein = !choisie && sa.choix.length >= 3;
+        return h('tr', {},
+          h('td', {}, h('input', { type: 'checkbox', checked: choisie, disabled: sa.enCours || autre || plein, title: autre ? t('skillan.autreProjet') : plein ? t('skillan.trois') : null, 'aria-label': c.titre,
+            onchange: (ev) => { sa.choix = ev.currentTarget.checked ? [...sa.choix, c.id] : sa.choix.filter((x) => x !== c.id); dessinerListe(); dessinerBarre(); demanderEstimation(); majZonesEstimation(); } })),
+          h('td', {}, h('div', {}, c.titre), h('div', { class: 'muet petit' }, c.projet)),
+          h('td', {}, heure(c.fin)), h('td', { class: 'num' }, fmt(total(c.tot))));
+      }))));
+  };
+  const filtre = h('input', { type: 'search', class: 'filtre-skills', value: sa.filtre, placeholder: t('skillan.filtre'), 'aria-label': t('skillan.filtre'), autocomplete: 'off',
+    oninput: (ev) => { sa.filtre = ev.currentTarget.value; dessinerListe(); } });
+  dessinerListe(); dessinerBarre();
+  page.replaceChildren(entete,
+    h('p', { class: 'muet', id: 'sa-installes', role: 'status' }),
+    h('div', { class: 'avertissement' }, t('skillan.quota')),
+    h('p', { class: 'muet petit' }, t('skillan.local')),
+    h('div', { class: 'carte bloc' }, h('h2', {}, t('skillan.choisir')), filtre, zoneListe, barre, h('div', { id: 'sa-estimation', 'aria-live': 'polite' })));
+  if (sa.estimPour !== sa.choix.join(',')) demanderEstimation();
+  majZonesEstimation();
+}
+async function lancerAnalyseSkills() {
+  if (sa.enCours || !sa.choix.length) return;
+  const ctl = new AbortController();
+  Object.assign(sa, { enCours: true, etape: 'extraction', erreur: '', ctl, creation: null, projet: etat.conversations.find((c) => c.id === sa.choix[0])?.projet || '' });
+  afficherAnalyseSkills();
+  let fini = false;
+  try {
+    const r = await fetch('/api/analyse-skills/analyser', { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'application/json', 'X-Relais': '1' }, body: JSON.stringify({ ids: sa.choix }) });
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 401 && j.connexion === false) verrouiller();
+      throw new Error(j.message || j.erreur || t('commun.erreurHttp', { code: r.status }));
+    }
+    const lecteur = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let tampon = '';
+    for (;;) {
+      const { value, done } = await lecteur.read();
+      if (done) break;
+      tampon += value;
+      let i;
+      while ((i = tampon.indexOf('\n')) >= 0) {
+        const ev = JSON.parse(tampon.slice(0, i));
+        tampon = tampon.slice(i + 1);
+        if (ev.type === 'etape') { sa.etape = ev.etape; if (etat.page === 'analyse-skills') afficherAnalyseSkills(); }
+        else if (ev.type === 'fin') { fini = true; sa.res = { ...ev, candidats: ev.candidats.map((c) => ({ ...c, coche: !c.existe[c.destination], dest: c.destination })) }; }
+        else if (ev.type === 'erreur') { fini = true; sa.erreur = ev.message; }
+      }
+    }
+    if (!fini) sa.erreur = t('skillan.coupe');
+  } catch (e) { sa.erreur = ctl.signal.aborted ? t('skillan.arretee') : e.message; }
+  sa.enCours = false;
+  if (etat.page === 'analyse-skills') afficherAnalyseSkills();
+}
+function afficherResultatSkills(page, entete) {
+  const r = sa.res;
+  // Permanent cost (name + description in the skills list of every session) of the ticked skills, kept up to date.
+  const total = h('p', { class: 'muet cout-total', role: 'status' });
+  const majTotal = () => { total.textContent = t('skillan.totalPerm', { n: r.candidats.filter((c) => c.coche && !c.cree).reduce((s, c) => s + (c.tokens?.liste || 0), 0) }); };
+  const carte = (c) => {
+    const avertir = h('div', { class: 'avertissement', hidden: !c.existe[c.dest] }, t('skillan.existeDeja'));
+    const coche = h('input', { type: 'checkbox', id: `sk-${c.nom}`, checked: c.coche && !c.cree, disabled: !!c.cree, onchange: (ev) => { c.coche = ev.currentTarget.checked; majTotal(); } });
+    const choixDest = h('select', { 'aria-label': t('skillan.destination'), disabled: !!c.cree,
+      onchange: (ev) => { c.dest = ev.currentTarget.value; avertir.hidden = !c.existe[c.dest]; } },
+      h('option', { value: 'global', selected: c.dest === 'global' }, t('skillan.global')),
+      h('option', { value: 'projet', selected: c.dest === 'projet' }, `${t('skillan.projet')} (${sa.projet})`));
+    return h('div', { class: 'carte skill-cand' },
+      h('label', { class: 'entree-tete', for: `sk-${c.nom}` }, coche, h('code', { class: 'nom-skill' }, c.nom), c.cree ? h('span', { class: 'badge bon' }, t('skillan.crees', { n: 1 })) : null),
+      h('p', {}, c.description),
+      c.tokens ? h('p', { class: 'muet petit cout-skill', title: t('skillan.coutNote') }, h('span', {}, t('skillan.coutListe', { n: c.tokens.liste })), ' · ', h('span', {}, t('skillan.coutComplet', { n: c.tokens.complet }))) : null,
+      h('h3', {}, t('skillan.utilite')), h('p', {}, c.utilite),
+      c.preuves.length ? [h('h3', {}, t('skillan.preuves')), h('ul', {}, c.preuves.map((p) => h('li', {}, p)))] : null,
+      c.proche ? h('div', { class: 'avertissement' }, t('skillan.proche', { nom: c.proche })) : null,
+      c.verification ? h('p', { class: 'muet petit' }, t('skillan.verifie', { raison: c.verification })) : null,
+      h('div', { class: 'actions' }, h('span', { class: 'muet' }, t('skillan.destination')), choixDest),
+      avertir,
+      h('details', {}, h('summary', {}, t('skillan.apercu')), h('pre', { class: 'apercu' }, c.apercu)),
+      c.cree ? h('p', { class: 'muet petit' }, h('code', {}, c.chemin)) : null);
+  };
+  const cr = sa.creation;
+  remplacer(page, entete,
+    h('p', { class: 'muet', id: 'sa-installes', role: 'status' }),
+    h('div', { class: 'actions' }, h('b', {}, t('skillan.resultat', { n: r.candidats.length })),
+      h('button', { type: 'button', class: 'bouton', onclick: () => { Object.assign(sa, { res: null, choix: [], creation: null, erreur: '' }); afficherAnalyseSkills(); } }, t('skillan.recommencer'))),
+    r.tronque ? h('p', { class: 'muet petit' }, t('skillan.tronque')) : null,
+    r.usage ? h('p', { class: 'muet petit', role: 'status' }, t('skillan.usage', { total: nf.format(r.usage.total), entree: nf.format(r.usage.entree), cache: nf.format(r.usage.cache), sortie: nf.format(r.usage.sortie), n: r.usage.appels })) : null,
+    r.candidats.length ? h('div', { class: 'cartes-skills' }, r.candidats.map(carte)) : h('p', { class: 'muet' }, t('skillan.aucunResultat')),
+    r.candidats.length ? total : null,
+    r.rejetes.length ? h('details', { class: 'carte' }, h('summary', {}, t('skillan.rejetes', { n: r.rejetes.length })),
+      h('ul', {}, r.rejetes.map((x) => h('li', {}, x.nom ? h('code', {}, x.nom) : null, ` ${x.raison}`))),
+      h('p', { class: 'muet petit' }, t('skillan.rejetesAide'))) : null,
+    cr ? h('div', { class: `avertissement${cr.crees.length ? ' succes' : ''}`, role: 'status' },
+      cr.crees.length ? h('p', {}, h('b', {}, t('skillan.crees', { n: cr.crees.length })), ' ', t('skillan.chargement')) : null,
+      cr.crees.filter((x) => x.homonymes.length).map((x) => h('p', { class: 'muet petit' }, `${x.nom} : ${t('skillan.homonyme', { liste: x.homonymes.join(', ') })}`)),
+      cr.refuses.length ? [h('p', {}, h('b', {}, t('skillan.refuses', { n: cr.refuses.length }))), h('ul', {}, cr.refuses.map((x) => h('li', {}, h('code', {}, x.nom), ` ${x.raison}`)))] : null) : null,
+    r.candidats.some((c) => !c.cree) ? h('div', { class: 'actions' }, h('button', { type: 'button', class: 'bouton principal', onclick: (ev) => creerSkillsCoches(ev.currentTarget) }, t('skillan.creer'))) : null);
+  majTotal();
+  majZonesEstimation();
+}
+async function creerSkillsCoches(bouton) {
+  const choix = sa.res.candidats.filter((c) => c.coche && !c.cree).map((c) => ({ nom: c.nom, destination: c.dest }));
+  if (!choix.length) { toast(t('skillan.rien'), true); return; }
+  bouton.disabled = true;
+  try {
+    const r = await api('/api/analyse-skills/creer', { analyse: sa.res.analyse, choix });
+    for (const x of r.crees) { const c = sa.res.candidats.find((y) => y.nom === x.nom); if (c) { c.cree = true; c.chemin = x.chemin; } }
+    sa.creation = r;
+  } catch (e) { toast(e.message, true); }
+  afficherAnalyseSkills();
+}
+
 // ------------------------------------------------------------------ refresh loop
 let dernierePhrase = '';
 async function rafraichirEtat() {
@@ -1758,6 +2034,8 @@ async function rafraichirEtat() {
   const changeAvocat = e.avocat.actif !== etat.avocat.actif || e.avocat.installe !== etat.avocat.installe;
   etat.avocat = e.avocat; etat.relais = e.relais || { installe: false }; majPastille();
   if (e.routage) etat.routage = e.routage;
+  if (e.learn2skills) etat.learn2skills = e.learn2skills;
+  majAnnonceL2S();
   if (changeAvocat && etat.page === 'avocat') afficherAvocat();
   const i = e.indexation;
   const nb = etat.conversations.length;
@@ -1773,6 +2051,7 @@ async function rafraichirConversations() {
   if (JSON.stringify(l.map((c) => [c.id, c.tot.appels])) === avant) return;
   remplirProjets();
   if (etat.page === 'conversations') { afficherListe(); afficherOnglets(); if (etat.actif) afficherDetail(true); }
+  if (etat.page === 'analyse-skills' && !sa.enCours && !sa.res) afficherAnalyseSkills();
   if (etat.page === 'vue') {
     // the live view patches today's figures by itself: the whole page is rebuilt at most every 30 s
     if (Date.now() - etat.derniereVue > 30000) afficherVue(); else etat.vueEnRetard = true;
@@ -1811,7 +2090,7 @@ async function verifierCompte(forcer) {
     demarre = true;
     await cycle();
     await bureauPret;
-    allerA(['vue', 'conversations', 'skills', 'gestion', 'memoire', 'avocat', 'parametres'].includes(etat.page) ? etat.page : 'vue');
+    allerA(['vue', 'conversations', 'skills', 'commandes', 'gestion', 'memoire', 'analyse-skills', 'avocat', 'parametres'].includes(etat.page) ? etat.page : 'vue');
     setInterval(cycle, 4000);
     setInterval(() => verifierCompte(false), 60000);
   }

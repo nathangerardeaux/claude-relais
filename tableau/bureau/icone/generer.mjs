@@ -1,6 +1,8 @@
 // Draws the Relais logo (same as `.logo` in public/style.css: rounded square cut along the diagonal,
 // blue top-left, green bottom-right) with no dependency: PNG written by hand (zlib), and an .ico that
 // embeds PNG images (allowed since Windows Vista). Usage: node tableau/bureau/icone/generer.mjs
+// `--mac`: writes ONLY relais-mac.png (1024 px, logo in the 824 px square of Apple's icon grid, the rest
+// transparent), turned into the .icns of the Mac app by electron-builder (outils/config-mac.cjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -19,15 +21,17 @@ function dedans(x, y) {
   return (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
 }
 
-function dessiner(taille) {
+// marge: empty border on each side, as a fraction of the size (0 = the logo fills the image).
+function dessiner(taille, marge = 0) {
   const px = Buffer.alloc(taille * taille * 4);
   for (let j = 0; j < taille; j++) {
     for (let i = 0; i < taille; i++) {
       let nBleu = 0, nVert = 0;
       for (let sj = 0; sj < SUR; sj++) {
         for (let si = 0; si < SUR; si++) {
-          const x = (i + (si + 0.5) / SUR) / taille;
-          const y = (j + (sj + 0.5) / SUR) / taille;
+          const x = ((i + (si + 0.5) / SUR) / taille - marge) / (1 - 2 * marge);
+          const y = ((j + (sj + 0.5) / SUR) / taille - marge) / (1 - 2 * marge);
+          if (x < 0 || x > 1 || y < 0 || y > 1) continue;
           if (!dedans(x, y)) continue;
           if (x + y < 1) nBleu++; else nVert++;
         }
@@ -49,8 +53,8 @@ function morceau(type, donnees) {
   return Buffer.concat([lg, t, donnees, crc]);
 }
 
-function png(taille) {
-  const px = dessiner(taille);
+function png(taille, marge = 0) {
+  const px = dessiner(taille, marge);
   const brut = Buffer.alloc(taille * (taille * 4 + 1));
   for (let j = 0; j < taille; j++) {
     brut[j * (taille * 4 + 1)] = 0; // filter: none
@@ -82,6 +86,11 @@ function ico(tailles) {
   return Buffer.concat([entete, ...entrees, ...images.map(([, d]) => d)]);
 }
 
-fs.writeFileSync(path.join(ici, 'relais.png'), png(256));
-fs.writeFileSync(path.join(ici, 'relais.ico'), ico([16, 24, 32, 48, 64, 128, 256]));
-console.log('Icône écrite : relais.png (256x256) et relais.ico (16 à 256 px).');
+if (process.argv.includes('--mac')) {
+  fs.writeFileSync(path.join(ici, 'relais-mac.png'), png(1024, 100 / 1024));
+  console.log('Icône Mac écrite : relais-mac.png (1024x1024, marge de 100 px).');
+} else {
+  fs.writeFileSync(path.join(ici, 'relais.png'), png(256));
+  fs.writeFileSync(path.join(ici, 'relais.ico'), ico([16, 24, 32, 48, 64, 128, 256]));
+  console.log('Icône écrite : relais.png (256x256) et relais.ico (16 à 256 px).');
+}

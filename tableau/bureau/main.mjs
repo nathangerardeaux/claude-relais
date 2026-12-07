@@ -11,7 +11,9 @@
 // file sits in, then the copy of the catalogue embedded in the app (resources/skills: users without the
 // repo; an app update brings the new skills). Each path is validated by catalogue.mjs.
 import { app, BrowserWindow, Menu, dialog, nativeTheme, screen, session } from 'electron';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { demarrerServeur, lireAvocat } from '../serveur.mjs';
 import { catalogue, validerDepot } from '../catalogue.mjs';
@@ -24,6 +26,24 @@ const TEST = process.env.RELAIS_BUREAU_TEST === '1';
 const TITRES_ATTENDUS = ['Tableau relais', 'Relais dashboard']; // <title> of public/index.html, then app.titre (fr / en)
 const ID_APPLI = 'fr.nybo.relais';
 const fichierServeur = path.resolve(ici, '..', 'serveur.mjs'); // shown in reports only, never imported by path
+const MAC = process.platform === 'darwin';
+
+// macOS: an app opened from the Finder or the Dock gets a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin),
+// so `claude` (npm, Homebrew, native installer) would not be found. PATH of the user's login shell
+// (fixed arguments, 3 s max), then the usual install folders. Read once, before the server starts.
+if (MAC && !TEST) {
+  const dossiers = new Set(String(process.env.PATH || '').split(':').filter(Boolean));
+  try {
+    const shell = /^\/[\w/.-]+$/.test(process.env.SHELL || '') ? process.env.SHELL : '/bin/zsh';
+    // Last line only: rc files may print a banner before it.
+    const sortie = execFileSync(shell, ['-ilc', 'printf "\\n%s" "$PATH"'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    for (const d of sortie.split('\n').pop().split(':')) if (path.isAbsolute(d)) dossiers.add(d);
+  } catch { /* the usual folders below */ }
+  const maison = os.homedir();
+  for (const d of [path.join(maison, '.local', 'bin'), path.join(maison, '.claude', 'local'), path.join(maison, '.npm-global', 'bin'),
+    '/opt/homebrew/bin', '/usr/local/bin']) dossiers.add(d);
+  process.env.PATH = [...dossiers].join(':');
+}
 
 // ---------------------------------------------------------------- data (read only)
 function depotEnregistre() {
@@ -58,7 +78,9 @@ if (donnees) {
 process.env.TABLEAU_CACHE ||= path.join(app.getPath('userData'), 'index.json');
 
 app.setAppUserModelId(ID_APPLI); // taskbar grouping; shortcuts made by the installer carry the same id
-Menu.setApplicationMenu(null);
+// No menu bar on Windows. macOS always shows one: the standard app / Edit / Window menus keep
+// Cmd+Q, Cmd+H, Cmd+W and copy-paste (Cmd+C / Cmd+V) working in the dashboard.
+Menu.setApplicationMenu(MAC ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
 
 let fenetre = null;
 let serveur = null;   // { url, port, fermer, depot }
@@ -165,7 +187,7 @@ function creerFenetre() {
     minWidth: 960,
     minHeight: 600,
     title: 'Relais',
-    icon: path.join(ici, 'icone', 'relais.ico'),
+    icon: path.join(ici, 'icone', process.platform === 'win32' ? 'relais.ico' : 'relais.png'), // ignored on macOS (icon of the .app)
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#121211' : '#f3f2ef', // --fond in style.css (dark / light)
     show: false,
     autoHideMenuBar: true,

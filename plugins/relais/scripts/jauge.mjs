@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   SEUIL_AVERTIR, SEUIL_INSISTER, RAPPEL_TOUS_LES, AUTO, V2, dossierRelais, lireStdin, dernierContexte, noterTaille, k, sortieJSON, T,
-  fichierAuto, barres, noterDemande,
+  fichierAuto, barres, noterDemande, learn2skillsActif, COMMANDE_L2S,
 } from './commun.mjs';
 import { fileURLToPath } from 'node:url';
 
@@ -21,6 +21,8 @@ const DEBUT = String.raw`^(?:(?:ok|oui|vas-y|go|bon|alors|yes|please)[\s,.!]+)?`
 const PHRASE = new RegExp(`${DEBUT}(?<!\\p{L})(?:(?:fais|écris|ecris|passe|rédige|redige)\\s+le\\s+relais|write\\s+the\\s+(?:relay|handoff))(?!\\p{L})`, 'iu');
 // "/relais" and its namespaced form "/relais:relais" are requests; another skill of the plugin
 // ("/relais:regles") is not.
+// "/relais:learn2skills" (or the short form): the skill needs to know which log to analyse.
+const demandeL2S = (p) => /^\/(?:relais:)?learn2skills(?![\p{L}\p{N}:_-])/iu.test(p);
 const demandeRelais = (p) => /^\/(?:relais:)?relais(?![\p{L}:])/iu.test(p) || PHRASE.test(p);
 
 try {
@@ -42,6 +44,10 @@ try {
     if (ctx) sortieJSON({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: T().noteTailleRelais(k(ctx), barres(dossierRelais())) } });
     process.exit(0);
   }
+  if (demandeL2S(prompt)) {
+    sortieJSON({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: T().noteDemandeL2S(e.transcript_path ? barres(e.transcript_path) : '') } });
+    process.exit(0);
+  }
   if (ctx < SEUIL_AVERTIR) process.exit(0);
 
   // One reminder per threshold crossed (150k, then 250k, then every +100k): no nagging.
@@ -54,23 +60,28 @@ try {
     || (fort && etat.dernier < SEUIL_INSISTER)
     || ctx >= etat.dernier + RAPPEL_TOUS_LES;
   if (!doitRappeler) process.exit(0);
-  try { fs.writeFileSync(etatF, JSON.stringify({ dernier: ctx, le: new Date().toISOString() })); } catch { /* read-only: reminds again */ }
+  // learn2skills: ONE suggestion per session, in the same message as the first relay suggestion (never on its
+  // own), unless turned off in the dashboard settings. Remembered only once it has really been made.
+  const proposerL2S = !etat.l2s && learn2skillsActif();
+  try { fs.writeFileSync(etatF, JSON.stringify({ dernier: ctx, le: new Date().toISOString(), ...(etat.l2s || proposerL2S ? { l2s: true } : {}) })); } catch { /* read-only: reminds again */ }
 
   const t = T();
+  const plusMessage = proposerL2S ? ` ${t.proposeL2S(COMMANDE_L2S)}` : '';
+  const plusNote = proposerL2S ? ` ${t.noteL2S(COMMANDE_L2S, e.transcript_path ? barres(e.transcript_path) : '')}` : '';
   if (AUTO) {
     // One file per conversation, rewritten at each threshold: never two relays of different ages.
     const fichier = path.join(dossierRelais(), `auto_${sid}.md`).replace(/\\/g, '/');
     if (V2) { try { noterDemande(e); } catch { /* read-only */ } }
     sortieJSON({
-      systemMessage: t.auto(k(ctx)),
+      systemMessage: t.auto(k(ctx)) + plusMessage,
       hookSpecificOutput: { hookEventName: 'UserPromptSubmit',
-        additionalContext: V2 ? t.noteAuto2(k(ctx), fichier, COMMANDE_REGISTRE) : t.noteAuto(k(ctx), fichier) },
+        additionalContext: (V2 ? t.noteAuto2(k(ctx), fichier, COMMANDE_REGISTRE) : t.noteAuto(k(ctx), fichier)) + plusNote },
     });
     process.exit(0);
   }
   sortieJSON({
-    systemMessage: fort ? t.insister(k(ctx)) : t.avertir(k(ctx)),
-    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: fort ? t.noteInsister(k(ctx)) : t.noteAvertir(k(ctx)) },
+    systemMessage: (fort ? t.insister(k(ctx)) : t.avertir(k(ctx))) + plusMessage,
+    hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: (fort ? t.noteInsister(k(ctx)) : t.noteAvertir(k(ctx))) + plusNote },
   });
 } catch {
   process.exit(0); // never a visible error: at worst, no reminder

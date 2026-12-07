@@ -33,14 +33,40 @@ function chercherDansPath(noms) {
 const cmdExe = () => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
 const SUR_CMD = /^[A-Za-z0-9@._:\\/ =-]*$/; // nothing cmd.exe could interpret (no " & | ^ % < > ( ) !)
 
+// npm's Windows launcher (<npm>\claude.cmd) only starts a program inside its own node_modules:
+// `"%dp0%\node_modules\...\bin\claude.exe" %*` (recent packages) or `node "%dp0%\node_modules\...\cli.js"`.
+// Reading that target lets us start it WITHOUT cmd.exe, so long arguments (a prompt, a system prompt) are
+// passed safely. Only a target inside the launcher's own node_modules folder, that exists, is accepted.
+export function cibleLanceurNpm(cmd) {
+  let texte = '';
+  try { if (fs.statSync(cmd).size > 8192) return null; texte = fs.readFileSync(cmd, 'utf8'); } catch { return null; }
+  const base = path.resolve(path.dirname(cmd), 'node_modules') + path.sep;
+  const dans = (rel) => {
+    const f = path.resolve(path.dirname(cmd), rel);
+    try { return f.startsWith(base) && fs.statSync(f).isFile() ? f : null; } catch { return null; }
+  };
+  const exe = /"%~?dp0%?\\(node_modules\\[^"%&|<>^]+?\.exe)"/i.exec(texte);
+  if (exe) { const f = dans(exe[1]); if (f) return { fichier: f, prefixe: [] }; }
+  const js = /"%~?dp0%?\\(node_modules\\[^"%&|<>^]+?\.(?:c?js|mjs))"/i.exec(texte);
+  if (js) {
+    const f = dans(js[1]);
+    const node = f && chercherDansPath(['node.exe']);
+    if (node) return { fichier: node, prefixe: [f] };
+  }
+  return null;
+}
+
 // { fichier, prefixe, verbatim } to run `programme`, or null. TABLEAU_CLAUDE (tests): a fake in Node.
 export function programme(nom) {
   if (nom === 'claude' && process.env.TABLEAU_CLAUDE) return { fichier: process.execPath, prefixe: [process.env.TABLEAU_CLAUDE] };
   if (process.platform !== 'win32') { const f = chercherDansPath([nom]); return f ? { fichier: f, prefixe: [] } : null; }
   const exe = chercherDansPath([`${nom}.exe`, `${nom}.com`]);
   if (exe) return { fichier: exe, prefixe: [] };
-  const cmd = chercherDansPath([`${nom}.cmd`]); // npm installs: a .cmd only cmd.exe can start
-  return cmd && SUR_CMD.test(cmd) ? { fichier: cmdExe(), prefixe: ['/d', '/s', '/c'], cmd } : null;
+  const cmd = chercherDansPath([`${nom}.cmd`]); // npm installs: a .cmd only cmd.exe can start...
+  if (!cmd) return null;
+  const cible = cibleLanceurNpm(cmd); // ...unless it is npm's launcher: then its real program, no shell
+  if (cible) return cible;
+  return SUR_CMD.test(cmd) ? { fichier: cmdExe(), prefixe: ['/d', '/s', '/c'], cmd } : null;
 }
 
 function executer(nom, args, { cwd, timeout = 180000, env } = {}) {
@@ -171,7 +197,7 @@ export async function plugins(projet) {
 const MAX_SKILLS_MANUELS = 200;
 const MAX_DESCRIPTION = 400;
 const MAX_LECTURE = 32 * 1024;
-const propre = (s, max) => String(s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+export const propre = (s, max) => String(s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
 // `name:` / `description:` style keys of a SKILL.md header. Handles quotes and the `>` / `|` block forms
 // (and indented continuation lines); anything else is ignored. Null prototype: a key such as __proto__ is harmless.
@@ -195,7 +221,7 @@ export function lireFrontmatter(texte) {
 }
 
 // First bytes of a regular file (not a link), or null.
-function lireDebut(fichier) {
+export function lireDebut(fichier) {
   try {
     if (!fs.lstatSync(fichier).isFile()) return null;
     const fd = fs.openSync(fichier, 'r');

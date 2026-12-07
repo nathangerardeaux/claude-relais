@@ -443,3 +443,35 @@ td.ctx-lourd { color: var(--grave); font-weight: 600; }
 #carte-routage h3 { font-size: 13px; margin: 16px 0 4px; }
 #carte-routage ul { margin: 4px 0 0; padding-left: 20px; }
 #carte-routage .interrupteur { margin-top: 10px; }
+
+/* Commands tab */
+.filtres-commandes { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 4px 0 10px; }
+.filtres-commandes input[type=search] { flex: 1 1 280px; }
+.groupe-commandes { margin: 18px 0 6px; }
+.groupe-commandes.inactif { opacity: .6; }
+.groupe-commandes h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.liste-commandes { list-style: none; margin: 6px 0 0; padding: 0; }
+.liste-commandes li { padding: 8px 0; border-top: 1px solid var(--bord); }
+.ligne-commande { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ligne-commande code { font-weight: 600; }
+.ligne-commande .bouton { margin-left: auto; padding: 3px 10px; font-size: 12px; }
+.liste-commandes .texte-2 { color: var(--texte-2); margin-top: 2px; overflow-wrap: anywhere; }
+.liste-commandes details { margin-top: 2px; }
+
+/* ---------- learn2skills announcement and Skill analysis tab */
+.modale.etroite { width: min(520px, 100%); }
+.modale.etroite p { margin: 0; }
+.modale.etroite .actions { margin-top: 8px; }
+.modale.etroite .actions .bouton { flex: 1 1 0; }
+#page-analyse-skills .filtre-skills { width: 100%; max-width: 420px; margin: 4px 0 10px; }
+#page-analyse-skills .table-defil { max-height: 360px; overflow: auto; margin-bottom: 12px; }
+#page-analyse-skills td:first-child { width: 56px; }
+#page-analyse-skills .actions { margin: 10px 0; }
+.cartes-skills { display: grid; gap: 14px; margin: 12px 0; }
+.skill-cand .cout-skill { margin: 4px 0 0; }
+.cout-total { font-weight: 600; margin: 4px 0 12px; }
+#page-analyse-skills #sa-estimation p { margin: 6px 0 0; }
+.skill-cand h3 { font-size: 13px; margin: 12px 0 4px; color: var(--texte-2); }
+.skill-cand .entree-tete { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.skill-cand .nom-skill { font-size: 15px; font-weight: 650; }
+.skill-cand pre.apercu { white-space: pre-wrap; max-height: 320px; overflow: auto; }
